@@ -7,6 +7,7 @@ mod dollars;
 mod email;
 mod entitlement;
 mod event_id;
+pub mod expense;
 mod id;
 mod journal;
 pub mod name;
@@ -17,8 +18,25 @@ mod status;
 mod theme;
 mod time;
 
+mod monkesto {
+    // Prost generates an `authority` module for the nested types in `Authority`.
+    #[allow(clippy::module_inception)]
+    pub mod authority {
+        include!(concat!(env!("OUT_DIR"), "/monkesto.authority.rs"));
+    }
+
+    pub mod expense {
+        include!(concat!(env!("OUT_DIR"), "/monkesto.expense.rs"));
+
+        pub(crate) mod storage {
+            include!(concat!(env!("OUT_DIR"), "/monkesto.expense.storage.rs"));
+        }
+    }
+}
+
 use crate::authn::{AuthnEventStore, AuthnService};
 use crate::authz::{AuthzEventStore, AuthzService, RoleIndex};
+use crate::expense::store::ExpenseEventStore;
 use crate::journal::service::JournalService;
 use axum::Router;
 use axum::extract::FromRef;
@@ -38,6 +56,7 @@ use sqlx::postgres::PgPoolOptions;
 use std::env;
 use std::time::Duration;
 use tokio::signal;
+use tokio_util::sync::CancellationToken;
 use tower_http::services::ServeFile;
 use tower_http::trace::TraceLayer;
 use tower_sessions::SessionManagerLayer;
@@ -49,6 +68,7 @@ struct AppState {
     authn_service: AuthnService,
     journal_service: JournalService,
     authz_service: AuthzService,
+    expense_store: ExpenseEventStore,
 }
 
 impl AppState {
@@ -56,11 +76,13 @@ impl AppState {
         authn_service: AuthnService,
         authz_service: AuthzService,
         journal_service: JournalService,
+        expense_store: ExpenseEventStore,
     ) -> Self {
         Self {
             authn_service,
             journal_service,
             authz_service,
+            expense_store,
         }
     }
 }
@@ -68,6 +90,12 @@ impl AppState {
 impl FromRef<AppState> for AuthzService {
     fn from_ref(state: &AppState) -> Self {
         state.authz_service.clone()
+    }
+}
+
+impl FromRef<AppState> for ExpenseEventStore {
+    fn from_ref(state: &AppState) -> Self {
+        state.expense_store.clone()
     }
 }
 
@@ -185,7 +213,16 @@ async fn main() {
 
     let authz_service = AuthzService::new(authz_event_store, role_index);
 
-    let state = AppState::new(auth_service.clone(), authz_service, journal_service);
+    let expense_store = expense::store::open(&public_pool)
+        .await
+        .expect("failed to create the expense event store");
+
+    let state = AppState::new(
+        auth_service.clone(),
+        authz_service,
+        journal_service,
+        expense_store,
+    );
 
     seed_dev_data(&state)
         .await
@@ -205,6 +242,7 @@ async fn main() {
     // the dockerfile defines this for production deployments
     let site_root = env::var("SITE_ROOT").unwrap_or_else(|_| "target/site".to_string());
 
+    let shutdown_token = CancellationToken::new();
     let app = Router::new()
         .route("/favicon.ico", get(serve_favicon))
         .route("/logo.svg", get(serve_logo))
@@ -215,6 +253,7 @@ async fn main() {
         .route("/", get(Redirect::to("/journal")))
         .merge(webauthn_routes)
         .merge(journal_routes)
+        .merge(expense::router(shutdown_token.clone()))
         .fallback(notfoundpage::not_found_page)
         .layer(auth_layer)
         .layer(TraceLayer::new_for_http().on_response(
@@ -236,7 +275,10 @@ async fn main() {
         .expect("failed to bind the tcp address");
 
     axum::serve(listener, app.into_make_service())
-        .with_graceful_shutdown(shutdown())
+        .with_graceful_shutdown(async move {
+            shutdown().await;
+            shutdown_token.cancel();
+        })
         .await
         .expect("failed to serve on the address");
 }

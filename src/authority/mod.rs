@@ -93,11 +93,11 @@ impl TryFrom<&[u8]> for Authority {
 }
 
 use crate::authn::UserId;
+use crate::monkesto::authority::actor::ActorType;
+use crate::monkesto::authority::authority::{AuthorityType, Delegated};
+use crate::monkesto::authority::{Actor as ProtoActor, Authority as ProtoAuthority};
 use crate::proto::DecodeError;
 use crate::proto::DecodeError::FieldRequired;
-use crate::proto::authority::authority::proto_actor::ActorType;
-use crate::proto::authority::authority::proto_authority::{AuthorityType, ProtoDelegatedAuthority};
-use crate::proto::authority::authority::{ProtoActor, ProtoAuthority};
 use prost::Message;
 use std::str::FromStr;
 
@@ -123,7 +123,7 @@ impl From<Authority> for ProtoAuthority {
                 grantor,
                 grant,
                 grantee,
-            } => AuthorityType::Delegated(ProtoDelegatedAuthority {
+            } => AuthorityType::Delegated(Delegated {
                 grantor: Some(grantor.into()),
                 grant_id: grant.to_string(),
                 grantee: Some(grantee.into()),

@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+package monkesto.expense;
+
+import "google/protobuf/timestamp.proto";
+import "monkesto/authority/authority.proto";
+
+message MileageRecorded {
+  google.protobuf.Timestamp timestamp = 1;
+  .monkesto.authority.Authority authority = 2;
+  string id = 3;
+  string distance_miles = 4;
+}

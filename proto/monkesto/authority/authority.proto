@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package monkesto.authority;
+
+import "google/protobuf/empty.proto";
+
+message Actor {
+  oneof actor_type {
+    string user = 1;
+    google.protobuf.Empty system = 2;
+    google.protobuf.Empty anonymous = 3;
+  }
+}
+
+message Authority {
+  message Delegated {
+    Actor grantor = 1;
+    string grant_id = 2;
+    Actor grantee = 3;
+  }
+
+  oneof authority_type {
+    Actor direct = 1;
+    Delegated delegated = 2;
+  }
+}

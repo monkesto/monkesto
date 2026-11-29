@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package monkesto.expense.storage;
+
+import "monkesto/authority/authority.proto";
+import "time/timestamp.proto";
+
+message StoredMileageRecorded {
+  message Payload {
+    string id = 1;
+    string distance_miles = 2;
+  }
+
+  reserved 2;
+  reserved "command_id";
+
+  string owner_id = 1;
+  Payload payload = 3;
+  .monkesto.authority.Authority authority = 4;
+  .proto.time.timestamp.ProtoTimestamp timestamp = 5;
+}

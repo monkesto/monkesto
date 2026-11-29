@@ -1,7 +1,7 @@
 syntax = "proto3";
 
 package proto.authn.event.authn;
-import "authority/authority.proto";
+import "monkesto/authority/authority.proto";
 import "id/ident.proto";
 import "time/timestamp.proto";
 
@@ -10,13 +10,13 @@ message ProtoAuthnEvent {
     id.ident.ProtoIdent user_id = 1;
     string email = 2;
     bytes webauthn_uuid = 3;
-    authority.authority.ProtoAuthority authority = 4;
+    .monkesto.authority.Authority authority = 4;
     time.timestamp.ProtoTimestamp timestamp = 5;
   }
 
   message ProtoUserDeleted {
     id.ident.ProtoIdent user_id = 1;
-    authority.authority.ProtoAuthority authority = 2;
+    .monkesto.authority.Authority authority = 2;
     time.timestamp.ProtoTimestamp timestamp = 3;
   }
 
@@ -24,13 +24,13 @@ message ProtoAuthnEvent {
     id.ident.ProtoIdent passkey_id = 1;
     id.ident.ProtoIdent user_id = 2;
     bytes passkey = 3;
-    authority.authority.ProtoAuthority authority = 4;
+    .monkesto.authority.Authority authority = 4;
     time.timestamp.ProtoTimestamp timestamp = 5;
   }
 
   message ProtoPasskeyDeleted {
     id.ident.ProtoIdent passkey_id = 1;
-    authority.authority.ProtoAuthority authority = 2;
+    .monkesto.authority.Authority authority = 2;
     time.timestamp.ProtoTimestamp timestamp = 3;
   }
 
