@@ -16,6 +16,10 @@ cd monkesto
 
 ## install build dependencies:
 
+### Node.js
+
+Install Node.js 26 LTS with npm to build the Expense service worker.
+
 ### tailwind css
 Arch
 ```bash

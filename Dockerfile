@@ -1,7 +1,7 @@
 # Get started with a build env with Rust nightly
 FROM rustlang/rust:nightly-trixie AS builder
 
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+RUN curl -fsSL https://deb.nodesource.com/setup_26.x | bash - \
     && apt-get install -y nodejs protobuf-compiler clang mold
 
 # Make an /app dir, which everything will eventually live in
@@ -14,6 +14,7 @@ COPY . .
 
 # Build the app
 RUN npx @tailwindcss/cli -i ./style/input.css -o ./target/site/pkg/monkesto.css --minify
+RUN npm ci && npm run build:expense
 RUN cargo build --release
 
 FROM debian:trixie-slim AS runtime

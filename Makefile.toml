@@ -10,6 +10,7 @@ command = "cargo"
 args = ["watch", "-x", "run", "-i", "object_storage"]
 
 [tasks.dev]
+dependencies = ["expense"]
 run_task = { name = ["watch-css", "watch-server"], parallel = true }
 
 [tasks.css]
@@ -17,6 +18,15 @@ command = "tailwindcss"
 args = ["-i", "./style/input.css", "-o", "./target/site/pkg/monkesto.css", "--minify"]
 
 [tasks.build]
-dependencies = ["css"]
+dependencies = ["css", "expense"]
 command = "cargo"
 args = ["build", "--release"]
+
+[tasks.npm-dependencies]
+command = "npm"
+args = ["ci"]
+
+[tasks.expense]
+dependencies = ["npm-dependencies"]
+command = "npm"
+args = ["run", "build:expense"]

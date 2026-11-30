@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Monkesto Expense</title>
+  </head>
+  <body>
+    <main>
+      <h1>Monkesto Expense</h1>
+      <p id="status" role="status">Starting the Expense view…</p>
+      <noscript>Enable JavaScript to open the Expense view.</noscript>
+    </main>
+    <script>
+      const statusMessage = document.getElementById("status");
+      if ("serviceWorker" in navigator) {
+        const serviceWorker = navigator.serviceWorker;
+        serviceWorker.addEventListener("controllerchange", () => location.reload(), { once: true });
+        serviceWorker.register("/expense/worker.js").catch(() => {
+          statusMessage.textContent = "Could not start the Expense view. Reload to try again.";
+        });
+      } else {
+        statusMessage.textContent = "The Expense view requires service worker support.";
+      }
+    </script>
+  </body>
+</html>

@@ -253,7 +253,7 @@ async fn main() {
         .route("/", get(Redirect::to("/journal")))
         .merge(webauthn_routes)
         .merge(journal_routes)
-        .merge(expense::router(shutdown_token.clone()))
+        .merge(expense::router(shutdown_token.clone(), &site_root))
         .fallback(notfoundpage::not_found_page)
         .layer(auth_layer)
         .layer(TraceLayer::new_for_http().on_response(
