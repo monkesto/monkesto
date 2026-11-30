@@ -1,6 +1,6 @@
 use super::event::ExpenseEvent;
 use crate::monkesto::expense::storage::StoredMileageRecorded;
-use disintegrate::serde::prost::Prost;
+use disintegrate::serde::{Deserializer, prost::Prost};
 use disintegrate_postgres::{Error, PgEventStore};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 
@@ -24,7 +24,34 @@ pub async fn open(database: &PgPool) -> Result<ExpenseEventStore, Error> {
         .connect_with(database.connect_options().as_ref().clone())
         .await?;
 
-    PgEventStore::try_new(pool, Prost::default()).await
+    let store = PgEventStore::try_new(pool.clone(), Prost::default()).await?;
+    index_existing_mileage(&pool).await?;
+    Ok(store)
+}
+
+async fn index_existing_mileage(pool: &PgPool) -> Result<(), Error> {
+    // Older rows have a mileage ID in their payload. Disintegrate adds the column at startup.
+    let mut tx = pool.begin().await?;
+    let rows = sqlx::query!(
+        r#"SELECT event_id, payload AS "payload!" FROM expense.event
+         WHERE event_type = 'MileageRecorded' AND mileage_id IS NULL
+         FOR UPDATE"#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let serde = Prost::<ExpenseEvent, StoredMileageRecorded>::default();
+    for row in rows {
+        let ExpenseEvent::MileageRecorded { mileage_id, .. } = serde.deserialize(row.payload)?;
+        sqlx::query!(
+            "UPDATE expense.event SET mileage_id = $1 WHERE event_id = $2",
+            mileage_id,
+            row.event_id,
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -32,7 +59,6 @@ mod tests {
     use super::*;
     use crate::authn::UserId;
     use crate::authority::{Actor, Authority};
-    use crate::expense::event::MileageRecordedPayload;
     use crate::time::Timestamp;
     use disintegrate::{EventStore, StreamItem, query};
     use futures_util::TryStreamExt;
@@ -46,12 +72,10 @@ mod tests {
 
         let mileage = |owner_id, mileage_id: &str| ExpenseEvent::MileageRecorded {
             owner_id,
+            mileage_id: mileage_id.to_owned(),
             authority: Authority::Direct(Actor::System),
             timestamp: Timestamp(chrono::DateTime::UNIX_EPOCH),
-            payload: MileageRecordedPayload {
-                id: mileage_id.to_owned(),
-                distance_miles: "12.5".to_owned(),
-            },
+            distance_miles: "12.5".to_owned(),
         };
         let expected = mileage(owner_id, "m1");
         let appended = store

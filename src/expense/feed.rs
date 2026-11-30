@@ -65,7 +65,7 @@ fn stream_events(
                 if let StreamItem::Event(event) = item {
                     cursor = event.id();
                     let ExpenseEvent::MileageRecorded {
-                        authority, payload, timestamp, ..
+                        authority, mileage_id, distance_miles, timestamp, ..
                     } = event.into_inner();
                     let message = MileageRecorded {
                         timestamp: Some(prost_types::Timestamp {
@@ -73,8 +73,8 @@ fn stream_events(
                             nanos: timestamp.timestamp_subsec_nanos() as i32,
                         }),
                         authority: Some(authority.into()),
-                        id: payload.id,
-                        distance_miles: payload.distance_miles,
+                        id: mileage_id,
+                        distance_miles,
                     };
                     yield Event::default()
                         .id(cursor.to_string())
@@ -93,7 +93,7 @@ mod tests {
     use super::*;
     use crate::authn::UserId;
     use crate::authority::{Actor, Authority};
-    use crate::expense::{event::MileageRecordedPayload, store};
+    use crate::expense::store;
     use crate::time::Timestamp;
     use sqlx::PgPool;
     use tokio::time::timeout;
@@ -109,12 +109,10 @@ mod tests {
         let timestamp = Timestamp("2026-11-29T12:00:00.125Z".parse()?);
         let mileage = |owner_id, mileage_id: &str| ExpenseEvent::MileageRecorded {
             owner_id,
+            mileage_id: mileage_id.to_owned(),
             authority: Authority::Direct(Actor::User(owner_id)),
             timestamp,
-            payload: MileageRecordedPayload {
-                id: mileage_id.to_owned(),
-                distance_miles: "12.5".to_owned(),
-            },
+            distance_miles: "12.5".to_owned(),
         };
         let history = store
             .append_without_validation(vec![

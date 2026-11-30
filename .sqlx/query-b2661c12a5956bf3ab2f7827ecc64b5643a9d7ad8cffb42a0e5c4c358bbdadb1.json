@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE expense.event DROP COLUMN mileage_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "b2661c12a5956bf3ab2f7827ecc64b5643a9d7ad8cffb42a0e5c4c358bbdadb1"
+}

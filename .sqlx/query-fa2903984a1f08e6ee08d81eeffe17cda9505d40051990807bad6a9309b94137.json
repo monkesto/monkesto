@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE expense.event SET mileage_id = $1 WHERE event_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fa2903984a1f08e6ee08d81eeffe17cda9505d40051990807bad6a9309b94137"
+}
