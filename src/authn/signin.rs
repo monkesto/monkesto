@@ -159,6 +159,7 @@ pub async fn signin_post(
     form: Form<HashMap<String, String>>,
 ) -> Result<impl IntoResponse, AuthnError> {
     let next = form.get("next").cloned();
+    let redirect_to = next.as_deref().unwrap_or("/expense/");
 
     // TODO(Gabriel): toggle dev login with an env variable
     if let Some(dev_user_id) = form.get("dev_user_id") {
@@ -172,7 +173,6 @@ pub async fn signin_post(
 
         auth_session.login(&user).await.map_err(UserError::from)?;
 
-        let redirect_to = next.as_deref().unwrap_or("/journal");
         return Ok(Redirect::to(redirect_to).into_response());
     }
 
@@ -208,6 +208,5 @@ pub async fn signin_post(
 
     auth_session.login(&user).await.map_err(UserError::from)?;
 
-    let redirect_to = next.as_deref().unwrap_or("/journal");
     Ok(Redirect::to(redirect_to).into_response())
 }

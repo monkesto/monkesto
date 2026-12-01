@@ -250,7 +250,7 @@ async fn main() {
             "/monkesto.css",
             ServeFile::new(format!("{}/pkg/monkesto.css", site_root)),
         )
-        .route("/", get(Redirect::to("/journal")))
+        .route("/", get(Redirect::to("/expense/")))
         .merge(webauthn_routes)
         .merge(journal_routes)
         .merge(expense::router(shutdown_token.clone(), &site_root))
