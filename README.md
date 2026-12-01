@@ -104,9 +104,15 @@ The local store may not be secure and should only be used in dev environments.
 ---
 
 ### dev logins
-Dev logins can be enabled by setting the `DEV_LOGINS` environment variable to `TRUE`
+Dev logins can be enabled by setting the `DEV_LOGINS` environment variable to `TRUE`.
 
 ---
+
+### admins
+
+Any user can be set as an admin by placing their email in a comma-separated list in the `ADMINS` environment variable.
+For example:
+`ADMINS=admin1@example.com,admin2@example.com`
 
 ## Start the server:
 

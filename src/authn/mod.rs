@@ -9,6 +9,7 @@ mod signup;
 mod store;
 pub mod user;
 
+use std::collections::HashSet;
 use crate::id::Ident;
 
 use crate::authn::error::{AuthnError, UserError, UserResult};
@@ -42,8 +43,9 @@ use resend_rs::Resend;
 use resend_rs::types::CreateEmailBaseOptions;
 use sqlx::PgPool;
 use std::env;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+use axum_login::tracing::error;
 pub use store::AuthnEventStore;
 use thiserror::Error;
 use tokio::sync::watch;
@@ -52,6 +54,21 @@ use webauthn_rs::prelude::WebauthnError as WebauthnCoreError;
 use webauthn_rs::prelude::{CredentialID, Url, Uuid};
 
 pub type AuthSession = axum_login::AuthSession<AuthnService>;
+
+#[expect(unused)]
+static ADMINS: LazyLock<HashSet<Email>> = LazyLock::new(|| {
+    let admins_string = env::var("ADMINS").unwrap_or_else(|_| "".to_string());
+    let mut admins = HashSet::new();
+
+    for admin in admins_string.split(",") {
+        match Email::try_new(admin.to_string()) {
+            Ok(email) => _ = admins.insert(email),
+            Err(e) => error!("failed to parse '{admin}' as an admin email: {e}")
+        }
+    }
+
+    admins
+});
 
 #[derive(Clone)]
 pub enum EmailVerifier {
