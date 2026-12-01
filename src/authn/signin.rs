@@ -163,8 +163,7 @@ pub async fn signin_post(
     let next = form.get("next").cloned();
     let redirect_to = next.as_deref().unwrap_or("/expense/");
 
-    // TODO(Gabriel): toggle dev login with an env variable
-    if let Some(dev_user_id) = form.get("dev_user_id") {
+    if *DEV_LOGINS && let Some(dev_user_id) = form.get("dev_user_id") {
         let user_id = UserId::from_str(dev_user_id).map_err(UserError::from)?;
 
         let user = authn_service.fetch_user(user_id).await?;
