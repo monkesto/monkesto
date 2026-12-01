@@ -18,7 +18,7 @@ cd monkesto
 
 ### Node.js
 
-Install Node.js 26 LTS with npm to build the Expense service worker.
+Building the Expense view requires Node.js 26 LTS with npm and `protoc` (the Protocol Buffers compiler) on your PATH.
 
 ### tailwind css
 Arch

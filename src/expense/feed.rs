@@ -6,15 +6,24 @@ use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::{Router, routing::get};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use axum::{BoxError, Router, routing::get};
 use disintegrate::{EventStore, StreamItem, query};
-use disintegrate_postgres::{Error, PgEventId};
+use disintegrate_postgres::PgEventId;
 use futures_util::{Stream, StreamExt, TryStreamExt};
-use prost::Message;
+use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
 use serde::Deserialize;
+use std::sync::LazyLock;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
+
+static MILEAGE_RECORDED_DESCRIPTOR: LazyLock<MessageDescriptor> = LazyLock::new(|| {
+    DescriptorPool::decode(
+        include_bytes!(concat!(env!("OUT_DIR"), "/monkesto-descriptors.bin")).as_slice(),
+    )
+    .expect("valid compiled Monkesto protobuf descriptors")
+    .get_message_by_name("monkesto.expense.MileageRecorded")
+    .expect("compiled MileageRecorded descriptor")
+});
 
 #[derive(Deserialize)]
 struct FeedQuery {
@@ -56,7 +65,7 @@ async fn events(
 fn stream_events(
     store: ExpenseEventStore,
     mut cursor: PgEventId,
-) -> impl Stream<Item = Result<Event, Error>> + Send {
+) -> impl Stream<Item = Result<Event, BoxError>> + Send {
     async_stream::try_stream! {
         loop {
             let query = query!(ExpenseEvent).change_origin(cursor);
@@ -76,10 +85,12 @@ fn stream_events(
                         id: mileage_id,
                         distance_miles,
                     };
+                    let mut payload = DynamicMessage::new(MILEAGE_RECORDED_DESCRIPTOR.clone());
+                    payload.transcode_from(&message)?;
                     yield Event::default()
                         .id(cursor.to_string())
                         .event("MileageRecorded")
-                        .data(STANDARD.encode(message.encode_to_vec()));
+                        .json_data(payload)?;
                 }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -130,24 +141,11 @@ mod tests {
             .into_body()
             .into_data_stream();
 
-        let expected_replay = [
-            (
-                second,
-                "CgsIwKew2AYQwLLNOxIUChIKEHlqN2wybzRwNnE4czB1MXcaAm0zIgQxMi41",
-            ),
-            (
-                third,
-                "CgsIwKew2AYQwLLNOxIUChIKEHprOG0zcDVxN3IybjR2NngaAm0xIgQxMi41",
-            ),
-        ];
-        for (id, data) in expected_replay {
+        for (id, mileage_id, user_id) in [(second, "m3", other_owner), (third, "m1", owner_id)] {
             let replayed = timeout(Duration::from_secs(5), body.try_next())
                 .await??
                 .expect("replayed mileage event");
-            assert_eq!(
-                replayed.as_ref(),
-                format!("id: {id}\nevent: MileageRecorded\ndata: {data}\n\n").as_bytes()
-            );
+            assert_mileage_event(&replayed, id, mileage_id, user_id)?;
         }
 
         let live = store
@@ -157,13 +155,29 @@ mod tests {
         let streamed = timeout(Duration::from_secs(5), body.try_next())
             .await??
             .expect("live mileage event");
+        assert_mileage_event(&streamed, live, "m2", other_owner)?;
+        Ok(())
+    }
+
+    fn assert_mileage_event(
+        event: &[u8],
+        event_id: PgEventId,
+        mileage_id: &str,
+        user_id: UserId,
+    ) -> Result<(), axum::BoxError> {
+        let header = format!("id: {event_id}\nevent: MileageRecorded\ndata: ");
+        let data = std::str::from_utf8(event)?
+            .strip_prefix(&header)
+            .and_then(|event| event.strip_suffix("\n\n"))
+            .expect("SSE MileageRecorded framing");
         assert_eq!(
-            streamed.as_ref(),
-            format!(
-                "id: {live}\nevent: MileageRecorded\n\
-                 data: CgsIwKew2AYQwLLNOxIUChIKEHlqN2wybzRwNnE4czB1MXcaAm0yIgQxMi41\n\n"
-            )
-            .as_bytes()
+            serde_json::from_str::<serde_json::Value>(data)?,
+            serde_json::json!({
+                "timestamp": "2026-11-29T12:00:00.125Z",
+                "authority": { "direct": { "user": user_id.to_string() } },
+                "id": mileage_id,
+                "distanceMiles": "12.5",
+            }),
         );
         Ok(())
     }

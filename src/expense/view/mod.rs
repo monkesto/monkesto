@@ -3,11 +3,16 @@ use std::path::Path;
 use tower_http::services::ServeFile;
 
 pub(super) fn router<S: Clone + Send + Sync + 'static>(site_root: &str) -> Router<S> {
+    let assets = Path::new(site_root).join("expense");
     Router::new()
         .route("/expense/", get(bootstrap))
         .route_service(
             "/expense/worker.js",
-            ServeFile::new(Path::new(site_root).join("expense/worker.js")),
+            ServeFile::new(assets.join("worker.js")),
+        )
+        .route_service(
+            "/expense/client.js",
+            ServeFile::new(assets.join("client.js")),
         )
 }
 
