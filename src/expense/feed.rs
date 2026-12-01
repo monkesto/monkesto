@@ -67,6 +67,9 @@ fn stream_events(
     mut cursor: PgEventId,
 ) -> impl Stream<Item = Result<Event, BoxError>> + Send {
     async_stream::try_stream! {
+        // Let EventSource open even when there is no mileage to replay.
+        yield Event::default().comment("connected");
+
         loop {
             let query = query!(ExpenseEvent).change_origin(cursor);
             let mut events = store.stream(&query);
@@ -141,6 +144,11 @@ mod tests {
             .into_body()
             .into_data_stream();
 
+        let connected = timeout(Duration::from_secs(5), body.try_next())
+            .await??
+            .expect("initial SSE comment");
+        assert_eq!(connected.as_ref(), b": connected\n\n");
+
         for (id, mileage_id, user_id) in [(second, "m3", other_owner), (third, "m1", owner_id)] {
             let replayed = timeout(Duration::from_secs(5), body.try_next())
                 .await??
@@ -164,7 +172,7 @@ mod tests {
         event_id: PgEventId,
         mileage_id: &str,
         user_id: UserId,
-    ) -> Result<(), axum::BoxError> {
+    ) -> Result<(), BoxError> {
         let header = format!("id: {event_id}\nevent: MileageRecorded\ndata: ");
         let data = std::str::from_utf8(event)?
             .strip_prefix(&header)
