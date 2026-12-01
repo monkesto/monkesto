@@ -24,7 +24,8 @@ use webauthn_rs::prelude::Webauthn;
 pub struct SigninQuery {
     next: Option<String>,
 }
-static DEV_LOGINS: LazyLock<bool> = LazyLock::new(|| env::var("DEV_LOGINS").is_ok_and(|val| val.to_lowercase() == "true"));
+static DEV_LOGINS: LazyLock<bool> =
+    LazyLock::new(|| env::var("DEV_LOGINS").is_ok_and(|val| val.to_lowercase() == "true"));
 
 pub async fn signin_get(
     Extension(webauthn): Extension<Arc<Webauthn>>,

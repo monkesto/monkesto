@@ -9,8 +9,8 @@ mod signup;
 mod store;
 pub mod user;
 
-use std::collections::HashSet;
 use crate::id::Ident;
+use std::collections::HashSet;
 
 use crate::authn::error::{AuthnError, UserError, UserResult};
 use crate::authn::event::AuthnEvent;
@@ -28,6 +28,7 @@ use axum::Router;
 use axum::extract::Extension;
 use axum::routing::get;
 use axum::routing::post;
+use axum_login::tracing::error;
 use axum_login::tracing::log::{Level, log};
 use axum_login::{AuthnBackend, login_required, tracing};
 use disintegrate::serde::prost::Prost;
@@ -45,7 +46,6 @@ use sqlx::PgPool;
 use std::env;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use axum_login::tracing::error;
 pub use store::AuthnEventStore;
 use thiserror::Error;
 use tokio::sync::watch;
@@ -63,7 +63,7 @@ static ADMINS: LazyLock<HashSet<Email>> = LazyLock::new(|| {
     for admin in admins_string.split(",") {
         match Email::try_new(admin.to_string()) {
             Ok(email) => _ = admins.insert(email),
-            Err(e) => error!("failed to parse '{admin}' as an admin email: {e}")
+            Err(e) => error!("failed to parse '{admin}' as an admin email: {e}"),
         }
     }
 
