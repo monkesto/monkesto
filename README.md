@@ -103,6 +103,11 @@ The local store may not be secure and should only be used in dev environments.
 
 ---
 
+### dev logins
+Dev logins can be enabled by setting the `DEV_LOGINS` environment variable to `TRUE`
+
+---
+
 ## Start the server:
 
 ```
