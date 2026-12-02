@@ -40,10 +40,9 @@ use crate::expense::store::ExpenseEventStore;
 use crate::journal::service::JournalService;
 use axum::Router;
 use axum::extract::FromRef;
-use axum::http::header;
-use axum::http::{Response, StatusCode};
-use axum::response::IntoResponse;
-use axum::response::Redirect;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::map_response;
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum_login::tracing::Span;
 use axum_login::tracing::log::{Level, log};
@@ -244,12 +243,13 @@ async fn main() {
 
     let shutdown_token = CancellationToken::new();
     let app = Router::new()
-        .route("/favicon.ico", get(serve_favicon))
-        .route("/logo.svg", get(serve_logo))
         .route_service(
             "/monkesto.css",
             ServeFile::new(format!("{}/pkg/monkesto.css", site_root)),
         )
+        .route_layer(map_response(require_revalidation))
+        .route("/favicon.ico", get(serve_favicon))
+        .route("/logo.svg", get(serve_logo))
         .route("/", get(Redirect::to("/expense/")))
         .merge(webauthn_routes)
         .merge(journal_routes)
@@ -281,6 +281,13 @@ async fn main() {
         })
         .await
         .expect("failed to serve on the address");
+}
+
+async fn require_revalidation(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
 }
 
 async fn serve_favicon() -> impl IntoResponse {
