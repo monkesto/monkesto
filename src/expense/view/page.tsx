@@ -1,17 +1,20 @@
 import { fromJsonString } from "@bufbuild/protobuf";
+import { timestampDate } from "@bufbuild/protobuf/wkt";
 import { on, type Handle } from "@remix-run/component";
-import { MileageRecordedSchema } from "../../../target/proto/monkesto/expense/expense_pb";
+import { MileageRecordedSchema, type MileageRecorded } from "../../../target/proto/monkesto/expense/expense_pb";
+
+const recordedAt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export function ExpensePage(handle: Handle) {
+  const mileageHistory = new Map<string, MileageRecorded>();
   let feed: EventSource;
   let availability: "connecting" | "open" | "unavailable" = "connecting";
-  let latestMileage: string | undefined;
   let feedStatus = "Connecting to the mileage feed…";
   let recordStatus = "";
   let recording = false;
 
   function showUnavailableFeed() {
-    latestMileage = undefined;
+    mileageHistory.clear();
     feedStatus = "Mileage feed unavailable.";
     availability = "unavailable";
     handle.update();
@@ -34,7 +37,7 @@ export function ExpensePage(handle: Handle) {
         const mileage = fromJsonString(MileageRecordedSchema, (event as MessageEvent<string>).data, {
           ignoreUnknownFields: true,
         });
-        latestMileage = `${mileage.distanceMiles} miles`;
+        mileageHistory.set(mileage.id, mileage);
         feedStatus = "";
       } catch {
         feedStatus = "Could not read a mileage update.";
@@ -94,19 +97,6 @@ export function ExpensePage(handle: Handle) {
     <main className="mx-auto max-w-md space-y-6 px-4 py-8">
       <h1 className="text-3xl font-semibold">Monkesto Expense</h1>
 
-      <section aria-labelledby="latest-mileage-heading" className="space-y-2">
-        <h2 id="latest-mileage-heading" className="text-lg font-semibold">
-          Latest mileage
-        </h2>
-        <p id="latest-mileage" aria-live="polite">
-          {latestMileage ?? (availability === "open" ? "Waiting for a mileage entry…" : "—")}
-        </p>
-        <p role="status">{feedStatus}</p>
-        {availability === "unavailable" && (
-          <a href="/signin?next=%2Fexpense%2F" className="underline">Sign in to Monkesto</a>
-        )}
-      </section>
-
       <form
         action="/expense/mileage"
         method="post"
@@ -134,6 +124,32 @@ export function ExpensePage(handle: Handle) {
         </button>
         <p role="status">{recordStatus}</p>
       </form>
+
+      <section aria-labelledby="mileage-history-heading" className="space-y-2">
+        <h2 id="mileage-history-heading" className="text-lg font-semibold">Mileage history</h2>
+        <p role="status">{feedStatus}</p>
+        {availability === "unavailable" && (
+          <a href="/signin?next=%2Fexpense%2F" className="underline">Sign in to Monkesto</a>
+        )}
+        {availability === "open" && mileageHistory.size === 0 && <p>No mileage recorded yet.</p>}
+        {mileageHistory.size > 0 && (
+          <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+            {Array.from(mileageHistory.values()).reverse().map((mileage) => {
+              const timestamp = mileage.timestamp && timestampDate(mileage.timestamp);
+              return (
+                <li key={mileage.id} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2">
+                  <span className="font-medium">{mileage.distanceMiles} mi</span>
+                  {timestamp && (
+                    <time dateTime={timestamp.toISOString()} className="text-sm text-gray-600 dark:text-gray-300">
+                      {recordedAt.format(timestamp)}
+                    </time>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
     </main>
   );
 }
