@@ -55,13 +55,16 @@ use webauthn_rs::prelude::{CredentialID, Url, Uuid};
 
 pub type AuthSession = axum_login::AuthSession<AuthnService>;
 
-#[expect(unused)]
-static ADMINS: LazyLock<HashSet<Email>> = LazyLock::new(|| {
+pub(crate) static ADMINS: LazyLock<HashSet<Email>> = LazyLock::new(|| {
     let admins_string = env::var("ADMINS").unwrap_or_else(|_| "".to_string());
     let mut admins = HashSet::new();
 
-    for admin in admins_string.split(",") {
-        match Email::try_new(admin.to_string()) {
+    for admin in admins_string
+        .split(',')
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+    {
+        match Email::try_new(admin) {
             Ok(email) => _ = admins.insert(email),
             Err(e) => error!("failed to parse '{admin}' as an admin email: {e}"),
         }

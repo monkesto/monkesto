@@ -104,7 +104,7 @@ The local store may not be secure and should only be used in dev environments.
 ---
 
 ### dev logins
-Dev logins can be enabled by setting the `DEV_LOGINS` environment variable to `TRUE`.
+Set `DEV_LOGINS=true` to enable dev logins.
 
 ---
 
@@ -119,6 +119,16 @@ For example:
 ```
 cargo make
 ```
+
+`cargo make` sets `DEFAULT_ENV_FILE=.env.development`,
+so the server uses the contents of `.env.development`
+as non-secret default settings that are suitable for local development.
+The `.env` file is not checked in, so any secret settings should be set there.
+Both files can be overridden with environment variables.
+
+For a direct run, use `DEFAULT_ENV_FILE=.env.development cargo run`.
+With `DEFAULT_ENV_FILE` unset,
+the server reads its configuration from the process environment.
 
 ## Journal projection SQL
 

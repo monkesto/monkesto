@@ -1,6 +1,6 @@
 use super::{event::ExpenseEvent, store::ExpenseEventStore};
 use crate::AppState;
-use crate::authn::AuthSession;
+use crate::authn::{ADMINS, AuthSession, UserId};
 use crate::monkesto::expense::MileageRecorded;
 use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -30,6 +30,11 @@ struct FeedQuery {
     after: Option<String>,
 }
 
+enum FeedScope {
+    All,
+    Owner(UserId),
+}
+
 pub(crate) fn router(shutdown: CancellationToken) -> Router<AppState> {
     Router::new()
         .route("/expense/events", get(events))
@@ -43,7 +48,12 @@ async fn events(
     headers: HeaderMap,
     Query(FeedQuery { after }): Query<FeedQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    session.user.ok_or(StatusCode::UNAUTHORIZED)?;
+    let user = session.user.ok_or(StatusCode::UNAUTHORIZED)?;
+    let scope = if ADMINS.contains(&user.email) {
+        FeedScope::All
+    } else {
+        FeedScope::Owner(user.id)
+    };
     // EventSource keeps the original URL and updates this header on reconnect.
     let cursor = match headers.get("last-event-id") {
         Some(value) => value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?,
@@ -55,7 +65,7 @@ async fn events(
         .filter(|id| *id >= 0)
         .ok_or(StatusCode::BAD_REQUEST)?;
 
-    let stream = stream_events(store, cursor).take_until(shutdown.cancelled_owned());
+    let stream = stream_events(store, cursor, scope).take_until(shutdown.cancelled_owned());
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
         Sse::new(stream).keep_alive(KeepAlive::new()),
@@ -65,13 +75,18 @@ async fn events(
 fn stream_events(
     store: ExpenseEventStore,
     mut cursor: PgEventId,
+    scope: FeedScope,
 ) -> impl Stream<Item = Result<Event, BoxError>> + Send {
     async_stream::try_stream! {
         // Let EventSource open even when there is no mileage to replay.
         yield Event::default().comment("connected");
 
         loop {
-            let query = query!(ExpenseEvent).change_origin(cursor);
+            let query = match scope {
+                FeedScope::All => query!(ExpenseEvent),
+                FeedScope::Owner(owner) => query!(ExpenseEvent; owner_id == owner),
+            }
+            .change_origin(cursor);
             let mut events = store.stream(&query);
             while let Some(item) = events.try_next().await? {
                 if let StreamItem::Event(event) = item {
@@ -105,16 +120,16 @@ fn stream_events(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authn::UserId;
     use crate::authority::{Actor, Authority};
     use crate::expense::store;
     use crate::time::Timestamp;
+    use axum::body::BodyDataStream;
     use sqlx::PgPool;
     use tokio::time::timeout;
 
     #[sqlx::test(migrations = false)]
     #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]
-    async fn streams_replay_and_live_events_for_all_owners(
+    async fn scopes_replay_and_live_events_to_the_viewer(
         database: PgPool,
     ) -> Result<(), axum::BoxError> {
         let store = store::open(&database).await?;
@@ -139,42 +154,42 @@ mod tests {
         let second = history[1].id();
         let third = history[2].id();
 
-        let mut body = Sse::new(stream_events(store.clone(), first))
-            .into_response()
-            .into_body()
-            .into_data_stream();
-
-        let connected = timeout(Duration::from_secs(5), body.try_next())
-            .await??
-            .expect("initial SSE comment");
-        assert_eq!(connected.as_ref(), b": connected\n\n");
-
-        for (id, mileage_id, user_id) in [(second, "m3", other_owner), (third, "m1", owner_id)] {
-            let replayed = timeout(Duration::from_secs(5), body.try_next())
+        let [mut admin, mut owner] = [FeedScope::All, FeedScope::Owner(owner_id)].map(|scope| {
+            Sse::new(stream_events(store.clone(), first, scope))
+                .into_response()
+                .into_body()
+                .into_data_stream()
+        });
+        for body in [&mut admin, &mut owner] {
+            let connected = timeout(Duration::from_secs(5), body.try_next())
                 .await??
-                .expect("replayed mileage event");
-            assert_mileage_event(&replayed, id, mileage_id, user_id)?;
+                .expect("initial SSE comment");
+            assert_eq!(connected.as_ref(), b": connected\n\n");
         }
+        assert_next_mileage_event(&mut admin, second, "m3", other_owner).await?;
+        assert_next_mileage_event(&mut admin, third, "m1", owner_id).await?;
+        assert_next_mileage_event(&mut owner, third, "m1", owner_id).await?;
 
         let live = store
-            .append_without_validation(vec![mileage(other_owner, "m2")])
+            .append_without_validation(vec![mileage(other_owner, "m2"), mileage(owner_id, "m4")])
             .await?;
-        let live = live[0].id();
-        let streamed = timeout(Duration::from_secs(5), body.try_next())
-            .await??
-            .expect("live mileage event");
-        assert_mileage_event(&streamed, live, "m2", other_owner)?;
+        assert_next_mileage_event(&mut admin, live[0].id(), "m2", other_owner).await?;
+        assert_next_mileage_event(&mut admin, live[1].id(), "m4", owner_id).await?;
+        assert_next_mileage_event(&mut owner, live[1].id(), "m4", owner_id).await?;
         Ok(())
     }
 
-    fn assert_mileage_event(
-        event: &[u8],
+    async fn assert_next_mileage_event(
+        body: &mut BodyDataStream,
         event_id: PgEventId,
         mileage_id: &str,
         user_id: UserId,
     ) -> Result<(), BoxError> {
+        let event = timeout(Duration::from_secs(5), body.try_next())
+            .await??
+            .expect("mileage event");
         let header = format!("id: {event_id}\nevent: MileageRecorded\ndata: ");
-        let data = std::str::from_utf8(event)?
+        let data = std::str::from_utf8(&event)?
             .strip_prefix(&header)
             .and_then(|event| event.strip_suffix("\n\n"))
             .expect("SSE MileageRecorded framing");

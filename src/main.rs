@@ -47,12 +47,12 @@ use axum::routing::get;
 use axum_login::tracing::Span;
 use axum_login::tracing::log::{Level, log};
 use axum_login::{AuthManagerLayerBuilder, tracing};
-use dotenvy::dotenv;
 use journal::{account, transaction};
 use seed::seed_dev_data;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use std::env;
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio::signal;
 use tokio_util::sync::CancellationToken;
@@ -101,18 +101,27 @@ impl FromRef<AppState> for ExpenseEventStore {
 type StateType = AppState;
 type BackendType = AuthnService;
 
-#[tokio::main]
-async fn main() {
-    dotenv().ok();
-
+fn main() {
+    if let Some(defaults) = env::var_os("DEFAULT_ENV_FILE").map(PathBuf::from) {
+        if let Err(error) = dotenvy::from_path(".env")
+            && !error.not_found()
+        {
+            panic!("failed to load .env");
+        }
+        dotenvy::from_path(&defaults)
+            .unwrap_or_else(|_| panic!("failed to load {}", defaults.display()));
+    }
     if env::var("RUST_LOG").is_err() {
         unsafe {
-            // Concurrent writing of set_var is not permitted,
-            // but we're in main, so that shouldn't be a problem.
+            // The Tokio runtime and its threads have yet to start.
             env::set_var("RUST_LOG", "DEBUG");
         }
     }
+    run();
+}
 
+#[tokio::main]
+async fn run() {
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer())
         .with(tracing_subscriber::filter::LevelFilter::from_level(
