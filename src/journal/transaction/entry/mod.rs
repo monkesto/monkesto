@@ -110,7 +110,7 @@ impl<'r> Decode<'r, Postgres> for EntryKind {
 }
 
 use crate::proto::DecodeError;
-use crate::proto::DecodeError::FieldRequired;
+use crate::proto::DecodeError::EnumRequired;
 use crate::proto::journal::transaction::entry::entry::proto_entry_kind::{
     ProtoActivityEntryKind, ProtoEntryKindVariant,
 };
@@ -127,8 +127,8 @@ impl From<EntryKind> for ProtoEntryKind {
                 fund_id,
                 scope,
             } => ProtoEntryKindVariant::Activity(ProtoActivityEntryKind {
-                activity_id: Some(activity_id.into()),
-                fund_id: Some(fund_id.into()),
+                activity_id: activity_id.into(),
+                fund_id: fund_id.into(),
                 scope: scope as i32,
             }),
         };
@@ -144,7 +144,7 @@ impl TryFrom<ProtoEntryKind> for EntryKind {
     fn try_from(proto_entry_kind: ProtoEntryKind) -> Result<Self, Self::Error> {
         let kind = match proto_entry_kind
             .proto_entry_kind_variant
-            .ok_or(FieldRequired)?
+            .ok_or(EnumRequired)?
         {
             ProtoEntryKindVariant::Account(id) => EntryKind::Account {
                 account_id: id.try_into()?,
@@ -157,13 +157,6 @@ impl TryFrom<ProtoEntryKind> for EntryKind {
         };
 
         Ok(kind)
-    }
-}
-
-impl TryFrom<Option<ProtoEntryKind>> for EntryKind {
-    type Error = DecodeError;
-    fn try_from(proto_entry_kind: Option<ProtoEntryKind>) -> Result<Self, Self::Error> {
-        proto_entry_kind.ok_or(FieldRequired)?.try_into()
     }
 }
 
@@ -181,7 +174,7 @@ impl From<TransactionEntry> for ProtoTransactionEntry {
             entry_id: entry.entry_id,
             amount: entry.amount,
             entry_side: entry.entry_side as i32,
-            entry_kind: Some(entry.entry_kind.into()),
+            entry_kind: entry.entry_kind.into(),
         }
     }
 }
@@ -219,13 +212,6 @@ impl TryFrom<ProtoTransactionEntries> for TransactionEntries {
         }
 
         Ok(Self(entries))
-    }
-}
-
-impl TryFrom<Option<ProtoTransactionEntries>> for TransactionEntries {
-    type Error = DecodeError;
-    fn try_from(proto_entries: Option<ProtoTransactionEntries>) -> Result<Self, Self::Error> {
-        proto_entries.ok_or(FieldRequired)?.try_into()
     }
 }
 

@@ -2,7 +2,7 @@ use crate::journal::donation::CheckNum;
 use crate::journal::donation::donor::DonorId;
 use crate::journal::fund::FundId;
 use crate::proto::DecodeError;
-use crate::proto::DecodeError::FieldRequired;
+use crate::proto::DecodeError::EnumRequired;
 use crate::proto::journal::donation::donation_entry::donation_entry::proto_donation_instrument::{
     ProtoCheckDonationInstrument, ProtoDonationInstrumentType, ProtoMixedDonationInstrument,
 };
@@ -74,7 +74,7 @@ impl TryFrom<ProtoDonationInstrument> for DonationInstrument {
         Ok(
             match instrument
                 .proto_donation_instrument_type
-                .ok_or(FieldRequired)?
+                .ok_or(EnumRequired)?
             {
                 ProtoDonationInstrumentType::Cash(amount) => DonationInstrument::Cash { amount },
                 ProtoDonationInstrumentType::Check(check_instrument) => DonationInstrument::Check {
@@ -100,13 +100,6 @@ impl TryFrom<ProtoDonationInstrument> for DonationInstrument {
                 }
             },
         )
-    }
-}
-
-impl TryFrom<Option<ProtoDonationInstrument>> for DonationInstrument {
-    type Error = DecodeError;
-    fn try_from(instrument: Option<ProtoDonationInstrument>) -> Result<Self, Self::Error> {
-        instrument.ok_or(FieldRequired)?.try_into()
     }
 }
 
@@ -138,9 +131,9 @@ impl From<DonationEntry> for ProtoDonationEntry {
     fn from(entry: DonationEntry) -> Self {
         ProtoDonationEntry {
             id: entry.id,
-            fund_id: Some(entry.fund_id.into()),
-            donor_id: Some(entry.donor_id.into()),
-            instrument: Some(entry.instrument.into()),
+            fund_id: entry.fund_id.into(),
+            donor_id: entry.donor_id.into(),
+            instrument: entry.instrument.into(),
         }
     }
 }
@@ -185,13 +178,6 @@ impl TryFrom<ProtoDonationEntries> for DonationEntries {
         }
 
         Ok(Self(entries))
-    }
-}
-
-impl TryFrom<Option<ProtoDonationEntries>> for DonationEntries {
-    type Error = DecodeError;
-    fn try_from(proto_entries: Option<ProtoDonationEntries>) -> Result<Self, Self::Error> {
-        proto_entries.ok_or(FieldRequired)?.try_into()
     }
 }
 

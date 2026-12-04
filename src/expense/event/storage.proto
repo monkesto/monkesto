@@ -1,4 +1,4 @@
-syntax = "proto3";
+syntax = "proto2";
 
 package monkesto.expense.storage;
 
@@ -7,15 +7,15 @@ import "time/timestamp.proto";
 
 message StoredMileageRecorded {
   message Payload {
-    string id = 1;
-    string distance_miles = 2;
+    required string id = 1;
+    required string distance_miles = 2;
   }
 
   reserved 2;
   reserved "command_id";
 
-  string owner_id = 1;
-  Payload payload = 3;
-  .monkesto.authority.Authority authority = 4;
-  .proto.time.timestamp.ProtoTimestamp timestamp = 5;
+  required string owner_id = 1;
+  required Payload payload = 3;
+  required .monkesto.authority.Authority authority = 4;
+  required .proto.time.timestamp.ProtoTimestamp timestamp = 5;
 }

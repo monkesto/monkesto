@@ -1,4 +1,4 @@
-syntax = "proto3";
+syntax = "proto2";
 
 package monkesto.authority;
 
@@ -14,9 +14,9 @@ message Actor {
 
 message Authority {
   message Delegated {
-    Actor grantor = 1;
-    string grant_id = 2;
-    Actor grantee = 3;
+    required Actor grantor = 1;
+    required string grant_id = 2;
+    required Actor grantee = 3;
   }
 
   oneof authority_type {

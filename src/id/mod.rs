@@ -129,14 +129,6 @@ impl TryFrom<ProtoIdent> for Ident {
     }
 }
 
-impl TryFrom<Option<ProtoIdent>> for Ident {
-    type Error = DecodeError;
-
-    fn try_from(value: Option<ProtoIdent>) -> Result<Self, Self::Error> {
-        value.ok_or(DecodeError::FieldRequired)?.try_into()
-    }
-}
-
 impl Type<Postgres> for Ident {
     fn type_info() -> <Postgres as Database>::TypeInfo {
         <&str as Type<Postgres>>::type_info()
@@ -264,16 +256,6 @@ macro_rules! id {
             type Error = $crate::proto::DecodeError;
 
             fn try_from(value: $crate::proto::id::ident::ProtoIdent) -> Result<Self, Self::Error> {
-                Ok(Self(Ident::try_from(value)?))
-            }
-        }
-
-        impl TryFrom<Option<$crate::proto::id::ident::ProtoIdent>> for $id_name {
-            type Error = $crate::proto::DecodeError;
-
-            fn try_from(
-                value: Option<$crate::proto::id::ident::ProtoIdent>,
-            ) -> Result<Self, Self::Error> {
                 Ok(Self(Ident::try_from(value)?))
             }
         }

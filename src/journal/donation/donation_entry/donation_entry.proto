@@ -1,17 +1,17 @@
-syntax = "proto3";
+syntax = "proto2";
 
 package proto.journal.donation.donation_entry.donation_entry;
 import "id/ident.proto";
 
 message ProtoDonationInstrument {
   message ProtoCheckDonationInstrument {
-    uint64 amount = 1;
+    required uint64 amount = 1;
     optional string check_num = 2;
   }
 
   message ProtoMixedDonationInstrument {
-    uint64 cash_amount = 1;
-    uint64 check_amount = 2;
+    required uint64 cash_amount = 1;
+    required uint64 check_amount = 2;
     optional string check_num = 3;
   }
 
@@ -25,10 +25,10 @@ message ProtoDonationInstrument {
 }
 
 message ProtoDonationEntry {
-  int64 id = 1;
-  id.ident.ProtoIdent fund_id = 2;
-  id.ident.ProtoIdent donor_id = 3;
-  ProtoDonationInstrument instrument = 4;
+  required int64 id = 1;
+  required id.ident.ProtoIdent fund_id = 2;
+  required id.ident.ProtoIdent donor_id = 3;
+  required ProtoDonationInstrument instrument = 4;
 }
 
 message ProtoDonationEntries {

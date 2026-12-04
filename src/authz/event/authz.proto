@@ -1,4 +1,4 @@
-syntax = "proto3";
+syntax = "proto2";
 
 package proto.authz.event.authz;
 
@@ -8,37 +8,37 @@ import "time/timestamp.proto";
 
 message ProtoAuthzEvent {
   message ProtoRoleCreated {
-    id.ident.ProtoIdent role_id = 1;
-    string name = 2;
-    .monkesto.authority.Authority authority = 3;
-    time.timestamp.ProtoTimestamp timestamp = 4;
+    required id.ident.ProtoIdent role_id = 1;
+    required string name = 2;
+    required .monkesto.authority.Authority authority = 3;
+    required time.timestamp.ProtoTimestamp timestamp = 4;
   }
 
   message ProtoRoleActorAdded {
-    id.ident.ProtoIdent role_id = 1;
-    .monkesto.authority.Actor actor = 2;
-    .monkesto.authority.Authority authority = 3;
-    time.timestamp.ProtoTimestamp timestamp = 4;
+    required id.ident.ProtoIdent role_id = 1;
+    required .monkesto.authority.Actor actor = 2;
+    required .monkesto.authority.Authority authority = 3;
+    required time.timestamp.ProtoTimestamp timestamp = 4;
   }
 
   message ProtoRoleActorRemoved {
-    id.ident.ProtoIdent role_id = 1;
-    .monkesto.authority.Actor actor = 2;
-    .monkesto.authority.Authority authority = 3;
-    time.timestamp.ProtoTimestamp timestamp = 4;
+    required id.ident.ProtoIdent role_id = 1;
+    required .monkesto.authority.Actor actor = 2;
+    required .monkesto.authority.Authority authority = 3;
+    required time.timestamp.ProtoTimestamp timestamp = 4;
   }
 
   message ProtoGrantCreated {
-    id.ident.ProtoIdent grant_id = 1;
-    id.ident.ProtoIdent role_id = 2;
-    .monkesto.authority.Authority authority = 3;
-    time.timestamp.ProtoTimestamp timestamp = 4;
+    required id.ident.ProtoIdent grant_id = 1;
+    required id.ident.ProtoIdent role_id = 2;
+    required .monkesto.authority.Authority authority = 3;
+    required time.timestamp.ProtoTimestamp timestamp = 4;
   }
 
   message ProtoGrantRevoked {
-    id.ident.ProtoIdent grant_id = 1;
-    .monkesto.authority.Authority authority = 2;
-    time.timestamp.ProtoTimestamp timestamp = 3;
+    required id.ident.ProtoIdent grant_id = 1;
+    required .monkesto.authority.Authority authority = 2;
+    required time.timestamp.ProtoTimestamp timestamp = 3;
   }
 
   oneof authz_event_type {

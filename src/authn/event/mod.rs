@@ -45,7 +45,7 @@ pub enum AuthnEvent {
 
 use crate::email::Email;
 use crate::proto::DecodeError;
-use crate::proto::DecodeError::FieldRequired;
+use crate::proto::DecodeError::EnumRequired;
 use crate::proto::authn::event::authn::ProtoAuthnEvent;
 use crate::proto::authn::event::authn::proto_authn_event::{
     AuthnEventType, ProtoPasskeyCreated, ProtoPasskeyDeleted, ProtoUserCreated, ProtoUserDeleted,
@@ -62,11 +62,11 @@ impl From<AuthnEvent> for ProtoAuthnEvent {
                 authority,
                 timestamp,
             } => AuthnEventType::UserCreated(ProtoUserCreated {
-                user_id: Some(user_id.into()),
+                user_id: user_id.into(),
                 email: email.to_string(),
                 webauthn_uuid: webauthn_uuid.as_bytes().into(),
-                authority: Some(authority.into()),
-                timestamp: Some(timestamp.into()),
+                authority: authority.into(),
+                timestamp: timestamp.into(),
             }),
 
             AuthnEvent::UserDeleted {
@@ -74,9 +74,9 @@ impl From<AuthnEvent> for ProtoAuthnEvent {
                 authority,
                 timestamp,
             } => AuthnEventType::UserDeleted(ProtoUserDeleted {
-                user_id: Some(user_id.into()),
-                authority: Some(authority.into()),
-                timestamp: Some(timestamp.into()),
+                user_id: user_id.into(),
+                authority: authority.into(),
+                timestamp: timestamp.into(),
             }),
 
             AuthnEvent::PasskeyCreated {
@@ -86,11 +86,11 @@ impl From<AuthnEvent> for ProtoAuthnEvent {
                 authority,
                 timestamp,
             } => AuthnEventType::PasskeyCreated(ProtoPasskeyCreated {
-                passkey_id: Some(passkey_id.into()),
-                user_id: Some(user_id.into()),
+                passkey_id: passkey_id.into(),
+                user_id: user_id.into(),
                 passkey: rmp_serde::to_vec(&passkey).expect("failed to serialize passkey"),
-                authority: Some(authority.into()),
-                timestamp: Some(timestamp.into()),
+                authority: authority.into(),
+                timestamp: timestamp.into(),
             }),
 
             AuthnEvent::PasskeyDeleted {
@@ -98,9 +98,9 @@ impl From<AuthnEvent> for ProtoAuthnEvent {
                 authority,
                 timestamp,
             } => AuthnEventType::PasskeyDeleted(ProtoPasskeyDeleted {
-                passkey_id: Some(passkey_id.into()),
-                authority: Some(authority.into()),
-                timestamp: Some(timestamp.into()),
+                passkey_id: passkey_id.into(),
+                authority: authority.into(),
+                timestamp: timestamp.into(),
             }),
         };
 
@@ -114,7 +114,7 @@ impl TryFrom<ProtoAuthnEvent> for AuthnEvent {
     type Error = DecodeError;
 
     fn try_from(event: ProtoAuthnEvent) -> Result<Self, Self::Error> {
-        let event = match event.authn_event_type.ok_or(FieldRequired)? {
+        let event = match event.authn_event_type.ok_or(EnumRequired)? {
             AuthnEventType::UserCreated(ev) => AuthnEvent::UserCreated {
                 user_id: ev.user_id.try_into()?,
                 email: Email::try_new(ev.email)?,

@@ -1,13 +1,13 @@
-syntax = "proto3";
+syntax = "proto2";
 
 package proto.journal.transaction.entry.entry;
 import "id/ident.proto";
 
 message ProtoEntryKind {
   message ProtoActivityEntryKind {
-    id.ident.ProtoIdent activity_id = 1;
-    id.ident.ProtoIdent fund_id = 2;
-    int32 scope = 3;
+    required id.ident.ProtoIdent activity_id = 1;
+    required id.ident.ProtoIdent fund_id = 2;
+    required int32 scope = 3;
   }
 
   oneof proto_entry_kind_variant {
@@ -17,10 +17,10 @@ message ProtoEntryKind {
 }
 
 message ProtoTransactionEntry {
-  int64 entry_id = 1;
-  uint64 amount = 2;
-  int32 entry_side = 3;
-  ProtoEntryKind entry_kind = 4;
+  required int64 entry_id = 1;
+  required uint64 amount = 2;
+  required int32 entry_side = 3;
+  required ProtoEntryKind entry_kind = 4;
 }
 
 message ProtoTransactionEntries {

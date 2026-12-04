@@ -97,7 +97,7 @@ use crate::monkesto::authority::actor::ActorType;
 use crate::monkesto::authority::authority::{AuthorityType, Delegated};
 use crate::monkesto::authority::{Actor as ProtoActor, Authority as ProtoAuthority};
 use crate::proto::DecodeError;
-use crate::proto::DecodeError::FieldRequired;
+use crate::proto::DecodeError::EnumRequired;
 use prost::Message;
 use std::str::FromStr;
 
@@ -124,9 +124,9 @@ impl From<Authority> for ProtoAuthority {
                 grant,
                 grantee,
             } => AuthorityType::Delegated(Delegated {
-                grantor: Some(grantor.into()),
+                grantor: grantor.into(),
                 grant_id: grant.to_string(),
-                grantee: Some(grantee.into()),
+                grantee: grantee.into(),
             }),
         };
 
@@ -140,7 +140,7 @@ impl TryFrom<ProtoActor> for Actor {
     type Error = DecodeError;
 
     fn try_from(value: ProtoActor) -> Result<Self, Self::Error> {
-        let actor = match value.actor_type.ok_or(FieldRequired)? {
+        let actor = match value.actor_type.ok_or(EnumRequired)? {
             ActorType::User(id) => Actor::User(UserId::from_str(id.as_str())?),
             ActorType::System(_) => Actor::System,
             ActorType::Anonymous(_) => Actor::Anonymous,
@@ -150,36 +150,20 @@ impl TryFrom<ProtoActor> for Actor {
     }
 }
 
-impl TryFrom<Option<ProtoActor>> for Actor {
-    type Error = DecodeError;
-
-    fn try_from(value: Option<ProtoActor>) -> Result<Self, Self::Error> {
-        value.ok_or(FieldRequired)?.try_into()
-    }
-}
-
 impl TryFrom<ProtoAuthority> for Authority {
     type Error = DecodeError;
 
     fn try_from(value: ProtoAuthority) -> Result<Self, Self::Error> {
-        let authority = match value.authority_type.ok_or(FieldRequired)? {
+        let authority = match value.authority_type.ok_or(EnumRequired)? {
             AuthorityType::Direct(actor) => Authority::Direct(actor.try_into()?),
             AuthorityType::Delegated(delegated) => Authority::Delegated {
-                grantor: delegated.grantor.ok_or(FieldRequired)?.try_into()?,
+                grantor: delegated.grantor.try_into()?,
                 grant: GrantId::from_str(delegated.grant_id.as_str())?,
-                grantee: delegated.grantee.ok_or(FieldRequired)?.try_into()?,
+                grantee: delegated.grantee.try_into()?,
             },
         };
 
         Ok(authority)
-    }
-}
-
-impl TryFrom<Option<ProtoAuthority>> for Authority {
-    type Error = DecodeError;
-
-    fn try_from(value: Option<ProtoAuthority>) -> Result<Self, Self::Error> {
-        value.ok_or(FieldRequired)?.try_into()
     }
 }
 

@@ -33,12 +33,12 @@ impl From<ExpenseEvent> for StoredMileageRecorded {
         } = event;
         Self {
             owner_id: owner_id.to_string(),
-            authority: Some(authority.into()),
-            timestamp: Some(timestamp.into()),
-            payload: Some(Payload {
+            authority: authority.into(),
+            timestamp: timestamp.into(),
+            payload: Payload {
                 id: mileage_id,
                 distance_miles,
-            }),
+            },
         }
     }
 }
@@ -47,7 +47,7 @@ impl TryFrom<StoredMileageRecorded> for ExpenseEvent {
     type Error = DecodeError;
 
     fn try_from(event: StoredMileageRecorded) -> Result<Self, Self::Error> {
-        let payload = event.payload.ok_or(DecodeError::FieldRequired)?;
+        let payload = event.payload;
         Ok(Self::MileageRecorded {
             owner_id: event.owner_id.parse()?,
             mileage_id: payload.id,

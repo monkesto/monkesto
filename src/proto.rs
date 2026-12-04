@@ -89,8 +89,8 @@ pub mod time {
 pub enum DecodeError {
     #[error("failed to deserialize the error")]
     Deserialize,
-    #[error("expected a field that was missing")]
-    FieldRequired,
+    #[error("missing an enum value")]
+    EnumRequired,
     #[error("Failed to decode permissions from bits: {0}")]
     PermissionDecode(i32),
     #[error("Failed to parse an email: {0}")]

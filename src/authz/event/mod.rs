@@ -49,7 +49,7 @@ pub enum AuthzEvent {
 
 use crate::name::Name;
 use crate::proto::DecodeError;
-use crate::proto::DecodeError::FieldRequired;
+use crate::proto::DecodeError::EnumRequired;
 use crate::proto::authz::event::authz::ProtoAuthzEvent;
 use crate::proto::authz::event::authz::proto_authz_event::{
     AuthzEventType, ProtoGrantCreated, ProtoGrantRevoked, ProtoRoleActorAdded,
@@ -65,10 +65,10 @@ impl From<AuthzEvent> for ProtoAuthzEvent {
                 authority,
                 timestamp,
             } => AuthzEventType::RoleCreated(ProtoRoleCreated {
-                role_id: Some(role_id.into()),
+                role_id: role_id.into(),
                 name: name.to_string(),
-                authority: Some(authority.into()),
-                timestamp: Some(timestamp.into()),
+                authority: authority.into(),
+                timestamp: timestamp.into(),
             }),
             AuthzEvent::RoleActorAdded {
                 role_id,
@@ -76,10 +76,10 @@ impl From<AuthzEvent> for ProtoAuthzEvent {
                 authority,
                 timestamp,
             } => AuthzEventType::RoleActorAdded(ProtoRoleActorAdded {
-                role_id: Some(role_id.into()),
-                actor: Some(actor.into()),
-                authority: Some(authority.into()),
-                timestamp: Some(timestamp.into()),
+                role_id: role_id.into(),
+                actor: actor.into(),
+                authority: authority.into(),
+                timestamp: timestamp.into(),
             }),
             AuthzEvent::RoleActorRemoved {
                 role_id,
@@ -87,10 +87,10 @@ impl From<AuthzEvent> for ProtoAuthzEvent {
                 authority,
                 timestamp,
             } => AuthzEventType::RoleActorRemoved(ProtoRoleActorRemoved {
-                role_id: Some(role_id.into()),
-                actor: Some(actor.into()),
-                authority: Some(authority.into()),
-                timestamp: Some(timestamp.into()),
+                role_id: role_id.into(),
+                actor: actor.into(),
+                authority: authority.into(),
+                timestamp: timestamp.into(),
             }),
             AuthzEvent::GrantCreated {
                 grant_id,
@@ -98,19 +98,19 @@ impl From<AuthzEvent> for ProtoAuthzEvent {
                 authority,
                 timestamp,
             } => AuthzEventType::GrantCreated(ProtoGrantCreated {
-                grant_id: Some(grant_id.into()),
-                role_id: Some(role_id.into()),
-                authority: Some(authority.into()),
-                timestamp: Some(timestamp.into()),
+                grant_id: grant_id.into(),
+                role_id: role_id.into(),
+                authority: authority.into(),
+                timestamp: timestamp.into(),
             }),
             AuthzEvent::GrantRevoked {
                 grant_id,
                 authority,
                 timestamp,
             } => AuthzEventType::GrantRevoked(ProtoGrantRevoked {
-                grant_id: Some(grant_id.into()),
-                authority: Some(authority.into()),
-                timestamp: Some(timestamp.into()),
+                grant_id: grant_id.into(),
+                authority: authority.into(),
+                timestamp: timestamp.into(),
             }),
         };
         ProtoAuthzEvent {
@@ -123,7 +123,7 @@ impl TryFrom<ProtoAuthzEvent> for AuthzEvent {
     type Error = DecodeError;
 
     fn try_from(event: ProtoAuthzEvent) -> Result<Self, Self::Error> {
-        let event = match event.authz_event_type.ok_or(FieldRequired)? {
+        let event = match event.authz_event_type.ok_or(EnumRequired)? {
             AuthzEventType::RoleCreated(ev) => AuthzEvent::RoleCreated {
                 role_id: ev.role_id.try_into()?,
                 name: Name::try_new(ev.name)?,
