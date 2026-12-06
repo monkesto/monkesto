@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "src/journal/donation/donation_entry/donation_entry.proto",
                 "proto/monkesto/expense/expense.proto",
                 "src/expense/event/storage.proto",
+                "src/organization/event/storage.proto",
             ],
             &["proto", "src"],
         )?;

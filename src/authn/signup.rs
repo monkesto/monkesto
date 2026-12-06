@@ -1,14 +1,17 @@
 use super::{AuthSession, AuthnService, PasskeyId, UserId};
+use crate::AppState;
 use crate::authn::error::{AuthnError, UserError};
 use crate::authn::passkey::PasskeyError;
 use crate::authn::passkey::corepasskey::CorePasskey;
 use crate::authority::{Actor, Authority};
 use crate::email::Email;
+use crate::organization::invitation::InvitationKind;
+use crate::organization::{InviteId, OrganizationId};
 use crate::theme::theme_with_head;
 use crate::time::{DefaultTimeProvider, TimeProvider};
-use axum::extract::Extension;
 use axum::extract::Form;
 use axum::extract::Query;
+use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Redirect;
@@ -17,6 +20,7 @@ use maud::Markup;
 use maud::PreEscaped;
 use maud::html;
 use serde::Deserialize;
+use std::str::FromStr;
 use std::sync::Arc;
 use webauthn_rs::prelude::PasskeyRegistration;
 use webauthn_rs::prelude::RegisterPublicKeyCredential;
@@ -35,7 +39,7 @@ pub async fn signup_get(
     Extension(webauthn_url): Extension<String>,
     query: Query<SignupQuery>,
 ) -> Markup {
-    let next_action = if authn_service.email_verifier.verification_required() {
+    let next_action = if authn_service.email_service.verification_required() {
         "signup/verify"
     } else {
         "signup"
@@ -111,7 +115,7 @@ pub async fn signup_email_verification_get(
     Extension(webauthn_url): Extension<String>,
     Query(query): Query<SignupEmailVerificationQuery>,
 ) -> impl IntoResponse {
-    if !authn_service.email_verifier.verification_required() {
+    if !authn_service.email_service.verification_required() {
         return Redirect::to("/signup").into_response();
     }
 
@@ -181,9 +185,9 @@ pub async fn signup_email_verification_post(
     Extension(authn_service): Extension<AuthnService>,
     Form(form): Form<EmailVerificationForm>,
 ) -> Result<Redirect, UserError> {
-    if authn_service.email_verifier.verification_required() {
+    if authn_service.email_service.verification_required() {
         authn_service
-            .send_user_verification_code(&form.email, &authn_service.email_verifier)
+            .send_user_verification_code(&form.email, &authn_service.email_service)
             .await?;
         return Ok(Redirect::to(
             format!("/signup/verify?email={}", form.email).as_str(),
@@ -199,15 +203,19 @@ pub struct SignupForm {
     next: Option<String>,
     credential: Option<String>,
     verification_code: Option<String>,
+    org_id: Option<String>,
+    invite_id: Option<String>,
 }
 
 pub async fn signup_post(
     Extension(webauthn): Extension<Arc<Webauthn>>,
-    Extension(authn_service): Extension<AuthnService>,
+    State(state): State<AppState>,
     Extension(webauthn_url): Extension<String>,
     mut auth_session: AuthSession,
     Form(form): Form<SignupForm>,
 ) -> Result<Response, AuthnError> {
+    let authn_service = state.authn_service;
+
     if let Some(credential_json) = form.credential {
         // handle credential submission
 
@@ -244,7 +252,7 @@ pub async fn signup_post(
             )
             .await?;
 
-        let ev_id = authn_service
+        authn_service
             .create_passkey(
                 passkey_id,
                 user_id,
@@ -262,23 +270,47 @@ pub async fn signup_post(
         };
         auth_session.login(&user).await.map_err(UserError::from)?;
 
-        authn_service.wait_for(ev_id).await;
-
-        let redirect_to = next.as_deref().unwrap_or("/journal");
-        Ok(Redirect::to(redirect_to).into_response())
+        let redirect_to = if let Some(org_id) = form.org_id
+            && let Some(invite_id) = form.invite_id
+        {
+            format!("/acceptorginvite?org_id={org_id}&invite_id={invite_id}")
+        } else {
+            next.as_deref().unwrap_or("/journal").to_string()
+        };
+        Ok(Redirect::to(&redirect_to).into_response())
     } else if let Some(email) = &form.email {
-        if authn_service.email_verifier.verification_required() {
-            let verification_code: i32 = form
-                .verification_code
-                .ok_or(UserError::MissingVerificationCode)?
-                .parse()
-                .map_err(|_| UserError::InvalidVerificationCode)?;
-
-            if !authn_service
-                .verify_user_code(verification_code, email)
-                .await?
+        if authn_service.email_service.verification_required() {
+            // a valid org/invite id combo means that the recipient has access to their email
+            if let Some(org_id) = &form.org_id
+                && let Some(invite_id) = &form.invite_id
             {
-                Err(UserError::InvalidVerificationCode)?
+                let org_id = OrganizationId::from_str(org_id)?;
+                let invite_id = InviteId::from_str(invite_id)?;
+
+                if let Ok(InvitationKind::Email(invite_email)) = state
+                    .organization_service
+                    .get_invite(org_id, invite_id)
+                    .await
+                    .map(|i| i.invitation_kind)
+                    && email == &invite_email
+                {
+                    // invite is valid and matches the expected email
+                } else {
+                    return Err(AuthnError::InviteReference);
+                }
+            } else {
+                let verification_code: i32 = form
+                    .verification_code
+                    .ok_or(UserError::MissingVerificationCode)?
+                    .parse()
+                    .map_err(|_| UserError::InvalidVerificationCode)?;
+
+                if !authn_service
+                    .verify_user_code(verification_code, email)
+                    .await?
+                {
+                    Err(UserError::InvalidVerificationCode)?
+                }
             }
         }
 

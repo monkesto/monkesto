@@ -1,6 +1,7 @@
 pub mod user_error;
 
 use crate::authn::passkey::PasskeyError;
+use crate::id::ident_error::IdentError;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum_login::tracing::error;
@@ -14,6 +15,10 @@ pub enum AuthnError {
     User(#[from] UserError),
     #[error(transparent)]
     Passkey(#[from] PasskeyError),
+    #[error(transparent)]
+    Ident(#[from] IdentError),
+    #[error("tried to signup with an invalid invite reference")]
+    InviteReference,
     #[error("got an error from the disintegrate event store: {0}")]
     DisintegrateEvent(BoxDynError),
     #[error("got an error from the disintegrate state store: {0}")]
@@ -27,12 +32,16 @@ impl IntoResponse for AuthnError {
                 error!("{}", self);
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "InternaleError, try again later",
+                    "Internal Error, try again later",
                 )
                     .into_response()
             }
             Self::User(err) => err.into_response(),
             Self::Passkey(err) => err.into_response(),
+            Self::Ident(_) => (StatusCode::BAD_REQUEST, "invalid ident").into_response(),
+            Self::InviteReference => {
+                (StatusCode::BAD_REQUEST, "invalid invite reference").into_response()
+            }
         }
     }
 }

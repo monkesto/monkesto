@@ -1,0 +1,62 @@
+syntax = "proto2";
+
+package monkesto.organization.storage;
+
+import "monkesto/authority/authority.proto";
+import "time/timestamp.proto";
+import "id/ident.proto";
+
+// member ids refer to the member's user id
+
+message StoredOrganizationEvent {
+  message Created {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+    required .proto.id.ident.ProtoIdent owner_id = 2;
+    required string name = 3;
+  }
+
+  message Deleted {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+  }
+
+  message UserInvitedById {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+    required .proto.id.ident.ProtoIdent invitee_id = 2;
+    required .proto.id.ident.ProtoIdent invite_id = 3;
+  }
+
+  message UserInvitedByEmail {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+    required string invitee_email = 2;
+    required .proto.id.ident.ProtoIdent invite_id = 3;
+  }
+
+  message InvitationRevoked {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+    required .proto.id.ident.ProtoIdent invite_id = 2;
+  }
+
+  message MemberAdded {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+    required .proto.id.ident.ProtoIdent member_id = 2;
+    required .proto.id.ident.ProtoIdent invite_id = 3;
+  }
+
+  message MemberRemoved {
+      required .proto.id.ident.ProtoIdent organization_id = 1;
+      required .proto.id.ident.ProtoIdent member_id = 2;
+  }
+
+  required .monkesto.authority.Authority authority = 1;
+  required .proto.time.timestamp.ProtoTimestamp timestamp = 2;
+
+  oneof payload_kind {
+    Created created = 3;
+    Deleted deleted = 4;
+    UserInvitedById user_invited_by_id = 5;
+    UserInvitedByEmail user_invited_by_email = 6;
+    InvitationRevoked invitation_revoked = 7;
+    MemberAdded member_added = 8;
+    MemberRemoved member_removed = 9;
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT organization_id as \"organization_id: OrganizationId\", owner as \"owner: UserId\", name as \"name: Name\" FROM organizations WHERE organization_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "organization_id: OrganizationId",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "owner: UserId",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "name: Name",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "cfbbdb226171bed2c52e39da4ca532e5d501980aeae1643d404c87ba70222c2b"
+}

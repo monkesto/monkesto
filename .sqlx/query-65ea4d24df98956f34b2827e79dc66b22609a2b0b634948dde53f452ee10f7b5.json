@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SET search_path TO organization",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "65ea4d24df98956f34b2827e79dc66b22609a2b0b634948dde53f452ee10f7b5"
+}

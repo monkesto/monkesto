@@ -1,0 +1,266 @@
+// Disintegrate's event macro uses manual swaps.
+#![allow(clippy::manual_swap)]
+
+use crate::authn::UserId;
+use crate::authority::Authority;
+use crate::email::Email;
+use crate::monkesto::organization::storage::StoredOrganizationEvent;
+use crate::monkesto::organization::storage::stored_organization_event;
+use crate::monkesto::organization::storage::stored_organization_event::PayloadKind;
+use crate::name::Name;
+use crate::organization::{InviteId, OrganizationId};
+use crate::proto::DecodeError;
+use crate::proto::DecodeError::EnumRequired;
+use crate::time::Timestamp;
+use disintegrate::Event;
+
+#[derive(Clone, Debug, PartialEq, Eq, Event)]
+#[stream(OrgEvent, [Created, Deleted])]
+#[stream(InvitationEvent, [UserInvitedById, UserInvitedByEmail, MemberAdded, InvitationRevoked])]
+#[stream(MemberEvent, [MemberAdded, MemberRemoved])]
+pub enum OrganizationEvent {
+    Created {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        owner_id: UserId,
+        name: Name,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+
+    Deleted {
+        #[id]
+        organization_id: OrganizationId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+
+    UserInvitedById {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        invitee_id: UserId,
+        #[id]
+        invite_id: InviteId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+
+    // this event should only be used when the invitee does not have an existing account
+    // inviting a member by id will still send an invite email
+    UserInvitedByEmail {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        invitee_email: Email,
+        #[id]
+        invite_id: InviteId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+
+    InvitationRevoked {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        invite_id: InviteId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+
+    MemberAdded {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        member_id: UserId,
+        #[id]
+        invite_id: InviteId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+
+    MemberRemoved {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        member_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+}
+
+impl From<OrganizationEvent> for StoredOrganizationEvent {
+    fn from(organization_event: OrganizationEvent) -> Self {
+        let (payload, authority, timestamp) = match organization_event {
+            OrganizationEvent::Created {
+                organization_id,
+                owner_id,
+                name,
+                authority,
+                timestamp,
+            } => {
+                let payload = PayloadKind::Created(stored_organization_event::Created {
+                    organization_id: organization_id.into(),
+                    owner_id: owner_id.into(),
+                    name: name.to_string(),
+                });
+
+                (payload, authority, timestamp)
+            }
+
+            OrganizationEvent::Deleted {
+                organization_id,
+                authority,
+                timestamp,
+            } => {
+                let payload = PayloadKind::Deleted(stored_organization_event::Deleted {
+                    organization_id: organization_id.into(),
+                });
+
+                (payload, authority, timestamp)
+            }
+            OrganizationEvent::UserInvitedById {
+                organization_id,
+                invitee_id,
+                invite_id,
+                authority,
+                timestamp,
+            } => {
+                let payload =
+                    PayloadKind::UserInvitedById(stored_organization_event::UserInvitedById {
+                        organization_id: organization_id.into(),
+                        invitee_id: invitee_id.into(),
+                        invite_id: invite_id.into(),
+                    });
+
+                (payload, authority, timestamp)
+            }
+            OrganizationEvent::UserInvitedByEmail {
+                organization_id,
+                invitee_email,
+                invite_id,
+                authority,
+                timestamp,
+            } => {
+                let payload = PayloadKind::UserInvitedByEmail(
+                    stored_organization_event::UserInvitedByEmail {
+                        organization_id: organization_id.into(),
+                        invitee_email: invitee_email.to_string(),
+                        invite_id: invite_id.into(),
+                    },
+                );
+
+                (payload, authority, timestamp)
+            }
+            OrganizationEvent::InvitationRevoked {
+                organization_id,
+                invite_id,
+                authority,
+                timestamp,
+            } => {
+                let payload =
+                    PayloadKind::InvitationRevoked(stored_organization_event::InvitationRevoked {
+                        organization_id: organization_id.into(),
+                        invite_id: invite_id.into(),
+                    });
+
+                (payload, authority, timestamp)
+            }
+            OrganizationEvent::MemberAdded {
+                organization_id,
+                member_id,
+                invite_id,
+                authority,
+                timestamp,
+            } => {
+                let payload = PayloadKind::MemberAdded(stored_organization_event::MemberAdded {
+                    organization_id: organization_id.into(),
+                    member_id: member_id.into(),
+                    invite_id: invite_id.into(),
+                });
+
+                (payload, authority, timestamp)
+            }
+            OrganizationEvent::MemberRemoved {
+                organization_id,
+                member_id,
+                authority,
+                timestamp,
+            } => {
+                let payload =
+                    PayloadKind::MemberRemoved(stored_organization_event::MemberRemoved {
+                        organization_id: organization_id.into(),
+                        member_id: member_id.into(),
+                    });
+
+                (payload, authority, timestamp)
+            }
+        };
+
+        StoredOrganizationEvent {
+            authority: authority.into(),
+            timestamp: timestamp.into(),
+            payload_kind: Some(payload),
+        }
+    }
+}
+
+impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
+    type Error = DecodeError;
+
+    fn try_from(event: StoredOrganizationEvent) -> Result<Self, Self::Error> {
+        let authority = event.authority.try_into()?;
+        let timestamp = event.timestamp.try_into()?;
+
+        let event = match event.payload_kind.ok_or(EnumRequired)? {
+            PayloadKind::Created(ev) => OrganizationEvent::Created {
+                organization_id: ev.organization_id.try_into()?,
+                owner_id: ev.owner_id.try_into()?,
+                name: Name::try_new(ev.name)?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::Deleted(ev) => OrganizationEvent::Deleted {
+                organization_id: ev.organization_id.try_into()?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::UserInvitedById(ev) => OrganizationEvent::UserInvitedById {
+                organization_id: ev.organization_id.try_into()?,
+                invitee_id: ev.invitee_id.try_into()?,
+                invite_id: ev.invite_id.try_into()?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::UserInvitedByEmail(ev) => OrganizationEvent::UserInvitedByEmail {
+                organization_id: ev.organization_id.try_into()?,
+                invitee_email: Email::try_new(ev.invitee_email)?,
+                invite_id: ev.invite_id.try_into()?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::InvitationRevoked(ev) => OrganizationEvent::InvitationRevoked {
+                organization_id: ev.organization_id.try_into()?,
+                invite_id: ev.invite_id.try_into()?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::MemberAdded(ev) => OrganizationEvent::MemberAdded {
+                organization_id: ev.organization_id.try_into()?,
+                member_id: ev.member_id.try_into()?,
+                invite_id: ev.invite_id.try_into()?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::MemberRemoved(ev) => OrganizationEvent::MemberRemoved {
+                organization_id: ev.organization_id.try_into()?,
+                member_id: ev.member_id.try_into()?,
+                authority,
+                timestamp,
+            },
+        };
+
+        Ok(event)
+    }
+}

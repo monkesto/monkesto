@@ -12,6 +12,7 @@ mod id;
 mod journal;
 pub mod name;
 mod notfoundpage;
+pub mod organization;
 pub mod proto;
 mod seed;
 mod status;
@@ -32,12 +33,22 @@ mod monkesto {
             include!(concat!(env!("OUT_DIR"), "/monkesto.expense.storage.rs"));
         }
     }
+
+    pub mod organization {
+        pub mod storage {
+            include!(concat!(
+                env!("OUT_DIR"),
+                "/monkesto.organization.storage.rs"
+            ));
+        }
+    }
 }
 
 use crate::authn::{AuthnEventStore, AuthnService};
 use crate::authz::{AuthzEventStore, AuthzService, RoleIndex};
 use crate::expense::store::ExpenseEventStore;
 use crate::journal::service::JournalService;
+use crate::organization::{OrganizationEventStore, OrganizationService};
 use axum::Router;
 use axum::extract::FromRef;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -68,6 +79,7 @@ struct AppState {
     journal_service: JournalService,
     authz_service: AuthzService,
     expense_store: ExpenseEventStore,
+    organization_service: OrganizationService,
 }
 
 impl AppState {
@@ -76,12 +88,14 @@ impl AppState {
         authz_service: AuthzService,
         journal_service: JournalService,
         expense_store: ExpenseEventStore,
+        organization_service: OrganizationService,
     ) -> Self {
         Self {
             authn_service,
             journal_service,
             authz_service,
             expense_store,
+            organization_service,
         }
     }
 }
@@ -225,11 +239,36 @@ async fn run() {
         .await
         .expect("failed to create the expense event store");
 
+    let organization_pool = PgPoolOptions::new()
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query!("SET search_path TO organization")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&database_url)
+        .await
+        .expect("failed to create an organization pool");
+
+    let organization_event_store = OrganizationEventStore::try_new(organization_pool.clone())
+        .await
+        .expect("failed to create organization event store");
+    let organization_service = OrganizationService::try_new(
+        organization_pool,
+        &organization_event_store,
+        auth_service.clone(),
+    )
+    .await
+    .expect("failed to create organization service");
+
     let state = AppState::new(
         auth_service.clone(),
         authz_service,
         journal_service,
         expense_store,
+        organization_service,
     );
 
     seed_dev_data(&state)
@@ -263,6 +302,7 @@ async fn run() {
         .merge(webauthn_routes)
         .merge(journal_routes)
         .merge(expense::router(shutdown_token.clone(), &site_root))
+        .merge(organization::router())
         .fallback(notfoundpage::not_found_page)
         .layer(auth_layer)
         .layer(TraceLayer::new_for_http().on_response(

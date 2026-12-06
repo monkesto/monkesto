@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO organization_members (organization_id, member_id) VALUES ($1, $2) ON CONFLICT DO NOTHING ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bff1a14116094f957a09ff90e4c87ceb6b64d875fe7ff4536c40e4b93193e87c"
+}

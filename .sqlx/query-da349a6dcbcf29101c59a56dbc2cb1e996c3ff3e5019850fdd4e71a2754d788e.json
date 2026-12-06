@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT invitee_email as \"invitee_email: Email\" FROM pending_direct_email_organization_invitations WHERE organization_id = $1 AND invite_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "invitee_email: Email",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "da349a6dcbcf29101c59a56dbc2cb1e996c3ff3e5019850fdd4e71a2754d788e"
+}

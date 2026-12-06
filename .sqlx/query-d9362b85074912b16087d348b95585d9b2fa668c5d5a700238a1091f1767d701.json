@@ -6,7 +6,7 @@
       {
         "ordinal": 0,
         "name": "passkey: CorePasskey",
-        "type_info": "Bytea"
+        "type_info": "Text"
       }
     ],
     "parameters": {
