@@ -10,11 +10,71 @@ use crate::organization::{
     InviteId, OrganizationError, OrganizationId, OrganizationService, OrganizationState,
 };
 use crate::time::Timestamp;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum_login::tracing::info;
 use axum_test::expect_json::__private::serde_trampoline::{Deserialize, Serialize};
 use disintegrate::{Decision, StateMutate, StateQuery};
 use disintegrate_postgres::PgEventId;
+use hmac::{Hmac, KeyInit, Mac};
 use resend_rs::types::CreateEmailBaseOptions;
+use sha2::Sha256;
+use thiserror::Error;
+
+pub fn signed_direct_invite_mac(
+    key: &[u8],
+    organization_id: OrganizationId,
+    invite_id: InviteId,
+) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("invalid hmac key");
+    mac.update(b"accept-direct-org-invite:v1");
+    mac.update(organization_id.as_str().as_bytes());
+    mac.update(invite_id.as_str().as_bytes());
+
+    mac
+}
+
+pub fn signed_direct_invite_path(
+    key: &[u8],
+    organization_id: OrganizationId,
+    invite_id: InviteId,
+) -> String {
+    let mac = signed_direct_invite_mac(key, organization_id, invite_id);
+
+    let sig = hex::encode(mac.finalize().into_bytes());
+
+    format!("/acceptorginvite?org_id={organization_id}&invite_id={invite_id}&sig={sig}")
+}
+
+#[derive(Error, Debug)]
+pub enum VerifySigError {
+    #[error("the signature is improperly encoded")]
+    MalformedSignature,
+    #[error("the signature does not match the expected signature")]
+    InvalidSignature,
+}
+
+impl IntoResponse for VerifySigError {
+    fn into_response(self) -> axum::response::Response {
+        match self {
+            VerifySigError::MalformedSignature | VerifySigError::InvalidSignature => {
+                StatusCode::FORBIDDEN.into_response()
+            }
+        }
+    }
+}
+
+pub fn verify_direct_invite(
+    key: &[u8],
+    organization_id: OrganizationId,
+    invite_id: InviteId,
+    hex_signature: &str,
+) -> Result<(), VerifySigError> {
+    let sig = hex::decode(hex_signature).map_err(|_| VerifySigError::MalformedSignature)?;
+    signed_direct_invite_mac(key, organization_id, invite_id)
+        .verify_slice(&sig)
+        .map_err(|_| VerifySigError::MalformedSignature)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum InvitationKind {
@@ -328,6 +388,7 @@ impl OrganizationService {
 
     pub async fn invite_user(
         &self,
+        hmac_key: &[u8],
         organization_id: OrganizationId,
         invite_id: InviteId,
         invitee_email: Email,
@@ -378,10 +439,7 @@ impl OrganizationService {
                 .event_id()
         };
 
-        let invite_path = format!(
-            "/acceptorginvite?org_id={}&invite_id={}",
-            organization_id, invite_id
-        );
+        let invite_path = signed_direct_invite_path(hmac_key, organization_id, invite_id);
 
         // send an invitation link to the invitee's email
         match self.email_service.clone() {

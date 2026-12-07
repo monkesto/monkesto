@@ -83,6 +83,7 @@ struct AppState {
     authz_service: AuthzService,
     expense_store: ExpenseEventStore,
     organization_service: OrganizationService,
+    hmac_key: [u8; 32],
 }
 
 impl AppState {
@@ -93,12 +94,19 @@ impl AppState {
         expense_store: ExpenseEventStore,
         organization_service: OrganizationService,
     ) -> Self {
+        let encoded_hmac_key = env::var("HMAC_KEY")
+            .expect("A 32 byte hex-encoded HMAC_KEY is needed for link signing");
+        let mut hmac_key = [0u8; 32];
+        hex::decode_to_slice(encoded_hmac_key.as_bytes(), &mut hmac_key)
+            .expect("HMAC_KEY must be exactly 64 hex characters");
+
         Self {
             authn_service,
             journal_service,
             authz_service,
             expense_store,
             organization_service,
+            hmac_key,
         }
     }
 }

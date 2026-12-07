@@ -11,6 +11,7 @@ use crate::monkesto::organization::storage::StoredOrganizationEvent;
 use crate::name::{Name, NameError};
 use crate::organization::event::OrgEvent;
 use crate::organization::event::OrganizationEvent;
+use crate::organization::invitation::VerifySigError;
 use crate::status::Status;
 use crate::time::Timestamp;
 use crate::{AppState, id, shutdown};
@@ -71,6 +72,8 @@ pub enum OrganizationError {
     Email(#[from] EmailError),
     #[error(transparent)]
     Name(#[from] NameError),
+    #[error(transparent)]
+    SignatureVerification(#[from] VerifySigError),
     #[error("an organization with the id {0} already exists")]
     OrganizationIdConflict(OrganizationId),
     #[error("could not find an organization with the id {0}")]
@@ -151,6 +154,7 @@ impl IntoResponse for OrganizationError {
             Authn(e) => e.into_response(),
             Email(_) => (StatusCode::BAD_REQUEST, "Invalid email").into_response(),
             Name(_) => (StatusCode::BAD_REQUEST, "Invalid name").into_response(),
+            SignatureVerification(e) => e.into_response(),
         }
     }
 }

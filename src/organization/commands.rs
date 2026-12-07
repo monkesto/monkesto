@@ -4,7 +4,7 @@ use crate::authn::{AuthSession, get_user};
 use crate::authority::{Actor, Authority};
 use crate::email::Email;
 use crate::name::Name;
-use crate::organization::invitation::InvitationKind;
+use crate::organization::invitation::{InvitationKind, verify_direct_invite};
 use crate::organization::{InviteId, OrganizationError, OrganizationId};
 use crate::theme::theme_with_head;
 use crate::time::{DefaultTimeProvider, TimeProvider};
@@ -63,6 +63,7 @@ pub async fn invite_user(
     let event_id = state
         .organization_service
         .invite_user(
+            &state.hmac_key,
             organization_id,
             InviteId::new(),
             invitee_email,
@@ -80,6 +81,7 @@ pub async fn invite_user(
 pub struct AcceptOrgInvitationQuery {
     org_id: String,
     invite_id: String,
+    sig: String,
 }
 
 pub async fn accept_org_invitation_get(
@@ -91,6 +93,8 @@ pub async fn accept_org_invitation_get(
 
     let org_id = OrganizationId::from_str(&query.org_id)?;
     let invite_id = InviteId::from_str(&query.invite_id)?;
+
+    verify_direct_invite(&state.hmac_key, org_id, invite_id, &query.sig)?;
 
     let user_id = match session.user {
         // have the user create an account if they don't have one already
@@ -157,6 +161,12 @@ pub async fn accept_org_invitation_get(
                                     name="invite_id"
                                     class="hidden"
                                     value=(invite_id.as_str());
+
+                                    input
+                                    id="invite_sig"
+                                    name="invite_sig"
+                                    class="hidden"
+                                    value=(query.sig.as_str());
 
                                     div {
                                         button
