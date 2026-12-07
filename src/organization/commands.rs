@@ -82,6 +82,7 @@ pub struct AcceptOrgInvitationQuery {
     org_id: String,
     invite_id: String,
     sig: String,
+    expires_at: i64,
 }
 
 pub async fn accept_org_invitation_get(
@@ -94,7 +95,13 @@ pub async fn accept_org_invitation_get(
     let org_id = OrganizationId::from_str(&query.org_id)?;
     let invite_id = InviteId::from_str(&query.invite_id)?;
 
-    verify_direct_invite(&state.hmac_key, org_id, invite_id, &query.sig)?;
+    verify_direct_invite(
+        &state.hmac_key,
+        org_id,
+        invite_id,
+        &query.sig,
+        query.expires_at,
+    )?;
 
     let user_id = match session.user {
         // have the user create an account if they don't have one already
@@ -145,28 +152,29 @@ pub async fn accept_org_invitation_get(
 
                                 form method="POST" action="/signup" class="space-y-6" {
                                     input
-                                    id="email"
                                     name="email"
-                                    class="hidden"
+                                    type="hidden"
                                     value=(email.as_ref());
 
                                      input
-                                     id="org_id"
                                      name="org_id"
-                                     class="hidden"
+                                     type="hidden"
                                      value=(org_id.as_str());
 
                                     input
-                                    id="invite_id"
                                     name="invite_id"
-                                    class="hidden"
+                                    type="hidden"
                                     value=(invite_id.as_str());
 
                                     input
-                                    id="invite_sig"
                                     name="invite_sig"
-                                    class="hidden"
+                                    type="hidden"
                                     value=(query.sig.as_str());
+
+                                    input
+                                    name="invite_expires_at"
+                                    type="hidden"
+                                    value=(query.expires_at);
 
                                     div {
                                         button

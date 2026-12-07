@@ -206,6 +206,7 @@ pub struct SignupForm {
     org_id: Option<String>,
     invite_id: Option<String>,
     invite_sig: Option<String>,
+    invite_expires_at: Option<i64>,
 }
 
 pub async fn signup_post(
@@ -274,8 +275,11 @@ pub async fn signup_post(
         let redirect_to = if let Some(org_id) = form.org_id
             && let Some(invite_id) = form.invite_id
             && let Some(invite_sig) = form.invite_sig
+            && let Some(invite_expires_at) = form.invite_expires_at
         {
-            format!("/acceptorginvite?org_id={org_id}&invite_id={invite_id}&sig={invite_sig}",)
+            format!(
+                "/acceptorginvite?org_id={org_id}&invite_id={invite_id}&sig={invite_sig}&expires_at={invite_expires_at}",
+            )
         } else {
             next.as_deref().unwrap_or("/").to_string()
         };
@@ -286,11 +290,18 @@ pub async fn signup_post(
             if let Some(org_id) = &form.org_id
                 && let Some(invite_id) = &form.invite_id
                 && let Some(invite_sig) = &form.invite_sig
+                && let Some(invite_expires_at) = &form.invite_expires_at
             {
                 let org_id = OrganizationId::from_str(org_id)?;
                 let invite_id = InviteId::from_str(invite_id)?;
 
-                verify_direct_invite(&state.hmac_key, org_id, invite_id, invite_sig)?;
+                verify_direct_invite(
+                    &state.hmac_key,
+                    org_id,
+                    invite_id,
+                    invite_sig,
+                    *invite_expires_at,
+                )?;
 
                 if let Ok(InvitationKind::Email(invite_email)) = state
                     .organization_service
@@ -395,10 +406,11 @@ pub async fn signup_post(
                     // Hidden form for credential submission
                     form id="registration-form" method="POST" action="signup" style="display: none;" {
                         input type="hidden" name="email" value=(email);
-                        @if let Some(org_id) = form.org_id && let Some (invite_id) = form.invite_id && let Some(invite_sig) = form.invite_sig {
+                        @if let Some(org_id) = form.org_id && let Some (invite_id) = form.invite_id && let Some(invite_sig) = form.invite_sig && let Some(invite_expires_at) = form.invite_expires_at {
                             input name="org_id" type="hidden" value=(org_id);
                             input name="invite_id" type="hidden" value=(invite_id.as_str());
                             input name="invite_sig" type="hidden" value=(invite_sig.as_str());
+                            input name="invite_expires_at" type="hidden" value=(invite_expires_at);
                         }
 
                         input type="hidden" id="credential-field" name="credential" value="";
