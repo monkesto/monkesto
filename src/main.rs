@@ -1,5 +1,8 @@
 #![feature(error_generic_member_access)]
 
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 mod authn;
 mod authority;
 mod authz;
