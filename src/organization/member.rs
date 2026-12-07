@@ -16,6 +16,7 @@ use disintegrate_postgres::PgEventId;
 pub struct MemberState {
     #[id]
     pub organization_id: OrganizationId,
+    #[id]
     pub member_id: UserId,
     pub current_member: bool,
 }
