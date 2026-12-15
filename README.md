@@ -147,3 +147,26 @@ Start the server once with `SQLX_OFFLINE=true` against a fresh development datab
 
 ### installation
 You can set these commands to be run automatically before each commit by running `sh scripts/install-hooks.sh` on a unix-based OS. 
+
+### Organization management
+
+Open `/organization/` for the Remix component app, served by the Rust server.
+`npm run build` builds Expense and Organizations; `cargo make dev` builds both
+before starting the development watchers. Global admins configured in `ADMINS`
+can create an organization and invite its initial admin. Global and organization admins can
+invite members or admins and revoke pending invitations. Invitees can accept from
+the app or the signed email link.
+
+`GET /organization/session` returns the signed-in user's capabilities and an
+opaque access revision. Pass that revision as `access` to
+`GET /organization/events`. Domain messages use public Protobuf JSON payloads
+and original organization event IDs as SSE cursors. The server applies current
+permissions to both replay and live delivery. A changed revision sends `reset`
+and closes the stream; clients must discard local state and reconnect from zero
+with a fresh session revision. A resumed cursor without an access revision also
+resets. No organization state or cursor is persisted by this app across reloads.
+
+Both organization and Expense feeds recheck the persisted session before delivering
+messages and once per second while idle. Logout, expiry, or replacement of that
+session sends `session-ended` and closes the connection. Clients clear their data
+and show sign-in without reconnecting. Other login sessions are unaffected.

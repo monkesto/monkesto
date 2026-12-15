@@ -38,6 +38,7 @@ mod monkesto {
     }
 
     pub mod organization {
+        include!(concat!(env!("OUT_DIR"), "/monkesto.organization.rs"));
         pub mod storage {
             include!(concat!(
                 env!("OUT_DIR"),
@@ -287,7 +288,9 @@ async fn run() {
         .expect("Failed to seed dev data");
 
     // use the service's user_store so that the data syncs
-    let auth_layer = AuthManagerLayerBuilder::new(auth_service.clone(), session_layer).build();
+    let auth_layer = AuthManagerLayerBuilder::new(auth_service.clone(), session_layer)
+        .with_data_key(authn::stream::AUTH_SESSION_KEY)
+        .build();
 
     let webauthn_routes =
         authn::router(auth_service.clone()).expect("Failed to initialize WebAuthn routes");
@@ -313,7 +316,7 @@ async fn run() {
         .merge(webauthn_routes)
         .merge(journal_routes)
         .merge(expense::router(shutdown_token.clone(), &site_root))
-        .merge(organization::router())
+        .merge(organization::router(shutdown_token.clone(), &site_root))
         .fallback(notfoundpage::not_found_page)
         .layer(auth_layer)
         .layer(TraceLayer::new_for_http().on_response(

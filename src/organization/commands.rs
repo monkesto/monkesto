@@ -206,5 +206,49 @@ pub async fn accept_org_invitation_get(
 
     org_service.wait_for(event_id).await;
 
-    Ok(Redirect::to("/").into_response())
+    Ok(Redirect::to(&format!("/organization/{org_id}")).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct InvitationForm {
+    organization_id: String,
+    invite_id: String,
+}
+
+pub async fn accept_invitation(
+    session: AuthSession,
+    State(state): State<AppState>,
+    Form(form): Form<InvitationForm>,
+) -> Result<StatusCode, OrganizationError> {
+    let user = get_user(session)?;
+    let id = state
+        .organization_service
+        .accept_invite(
+            form.organization_id.parse()?,
+            form.invite_id.parse()?,
+            user.id,
+            DefaultTimeProvider.get_time(),
+        )
+        .await?;
+    state.organization_service.wait_for(id).await;
+    Ok(StatusCode::OK)
+}
+
+pub async fn revoke_invitation(
+    session: AuthSession,
+    State(state): State<AppState>,
+    Form(form): Form<InvitationForm>,
+) -> Result<StatusCode, OrganizationError> {
+    let user = get_user(session)?;
+    let id = state
+        .organization_service
+        .revoke_invitation(
+            form.organization_id.parse()?,
+            form.invite_id.parse()?,
+            Authority::Direct(Actor::User(user.id)),
+            DefaultTimeProvider.get_time(),
+        )
+        .await?;
+    state.organization_service.wait_for(id).await;
+    Ok(StatusCode::OK)
 }

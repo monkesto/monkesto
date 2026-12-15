@@ -38,10 +38,13 @@ use thiserror::Error;
 use tokio::spawn;
 use tokio::sync::watch;
 
+mod access;
 mod commands;
 mod event;
+mod feed;
 pub mod invitation;
 mod member;
+mod view;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -63,8 +66,23 @@ type PgOrganizationDecisionMaker = PgDecisionMaker<
 pub(super) type PgAuthnOrganizationStore =
     PgEventStore<OrganizationEvent, Prost<OrganizationEvent, StoredOrganizationEvent>>;
 
-pub(super) fn router() -> Router<AppState> {
+pub(super) fn router(
+    shutdown: tokio_util::sync::CancellationToken,
+    site_root: &str,
+) -> Router<AppState> {
     Router::new()
+        .route("/organization/session", get(feed::session))
+        .route("/organization/events", get(feed::events))
+        .route(
+            "/organization/invitations/accept",
+            post(commands::accept_invitation),
+        )
+        .route(
+            "/organization/invitations/revoke",
+            post(commands::revoke_invitation),
+        )
+        .merge(view::router(site_root))
+        .layer(axum::Extension(shutdown))
         .route("/createorg", post(commands::create_organization))
         .route("/inviteorgmember", post(commands::invite_user))
         .route("/acceptorginvite", get(commands::accept_org_invitation_get))
@@ -185,6 +203,7 @@ impl OrganizationEventStore {
 
 #[derive(Clone)]
 pub struct OrganizationService {
+    event_store: OrganizationEventStore,
     query: StreamQuery<PgEventId, OrganizationEvent>,
     projection_pool: PgPool,
     decision_maker: PgOrganizationDecisionMaker,
@@ -216,6 +235,7 @@ impl OrganizationService {
         Box::leak(Box::new(receiver));
 
         let service = Self {
+            event_store: event_store.clone(),
             query: query!(OrganizationEvent),
             projection_pool: pool,
             decision_maker,
@@ -601,40 +621,48 @@ mod admin_tests {
     }
 
     #[test]
-    fn invitations_and_revocation_require_admin_membership() {
+    fn invitations_and_revocation_allow_global_or_organization_admins() {
         use invitation::{InvitationStatus, InviteUserByEmail, InviteUserById, RevokeInvite};
         let organization_id = OrganizationId::new();
         let actor_id = UserId::new();
         let authority = Authority::Direct(Actor::User(actor_id));
         let invite_id = InviteId::new();
-        let by_id = InviteUserById {
+        let mut by_id = InviteUserById {
             organization_id,
             invite_id,
             invitee_id: UserId::new(),
             role: MembershipRole::Member,
+            global_admin: false,
             authority,
             timestamp: timestamp(),
         };
-        let by_email = InviteUserByEmail {
+        let mut by_email = InviteUserByEmail {
             organization_id,
             invite_id,
             invitee_email: Email::try_new("new@example.com".to_owned()).unwrap(),
             role: MembershipRole::Member,
+            global_admin: false,
             authority,
             timestamp: timestamp(),
         };
-        let revoke = RevokeInvite {
+        let mut revoke = RevokeInvite {
             organization_id,
             invite_id,
+            global_admin: false,
             authority,
             timestamp: timestamp(),
         };
-        for role in [
-            None,
-            Some(MembershipRole::Member),
-            Some(MembershipRole::Admin),
+        for (role, global_admin) in [
+            (None, false),
+            (Some(MembershipRole::Member), false),
+            (Some(MembershipRole::Admin), false),
+            (None, true),
+            (Some(MembershipRole::Member), true),
         ] {
-            let allowed = role == Some(MembershipRole::Admin);
+            by_id.global_admin = global_admin;
+            by_email.global_admin = global_admin;
+            revoke.global_admin = global_admin;
+            let allowed = global_admin || role == Some(MembershipRole::Admin);
             let mut state = by_id.state_query();
             state.0.status = Status::Valid;
             state.2.role = role;

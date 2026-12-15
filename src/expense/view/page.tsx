@@ -45,6 +45,12 @@ export function ExpensePage(handle: Handle) {
       handle.update();
     });
 
+    feed.addEventListener("session-ended", () => {
+      feed.close(); mileageHistory.clear(); recordStatus = "";
+      availability = "unavailable"; feedStatus = "Your session ended. Sign in to continue.";
+      handle.update();
+    });
+
     feed.addEventListener("error", () => {
       if (feed.readyState === EventSource.CLOSED) {
         showUnavailableFeed();
@@ -96,6 +102,7 @@ export function ExpensePage(handle: Handle) {
   return () => (
     <main className="mx-auto max-w-md space-y-6 px-4 py-8">
       <h1 className="text-3xl font-semibold">Monkesto Expense</h1>
+      <a href="/organization/" className="text-sm text-indigo-600">Manage organizations</a>
 
       <form
         action="/expense/mileage"

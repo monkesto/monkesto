@@ -43,11 +43,17 @@ pub(crate) fn router(shutdown: CancellationToken) -> Router<AppState> {
 
 async fn events(
     session: AuthSession,
-    State(store): State<ExpenseEventStore>,
+    State(state): State<AppState>,
     Extension(shutdown): Extension<CancellationToken>,
     headers: HeaderMap,
     Query(FeedQuery { after }): Query<FeedQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
+    let guard = state
+        .authn_service
+        .stream_guard(&session.session)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
     let user = session.user.ok_or(StatusCode::UNAUTHORIZED)?;
     let scope = if ADMINS.contains(&user.email) {
         FeedScope::All
@@ -65,7 +71,11 @@ async fn events(
         .filter(|id| *id >= 0)
         .ok_or(StatusCode::BAD_REQUEST)?;
 
-    let stream = stream_events(store, cursor, scope).take_until(shutdown.cancelled_owned());
+    let stream = crate::authn::stream::guard_stream(
+        stream_events(state.expense_store, cursor, scope),
+        guard,
+    )
+    .take_until(shutdown.cancelled_owned());
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
         Sse::new(stream).keep_alive(KeepAlive::new()),

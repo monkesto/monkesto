@@ -14,7 +14,7 @@ COPY . .
 
 # Build the app
 RUN npx @tailwindcss/cli -i ./style/input.css -o ./target/site/pkg/monkesto.css --minify
-RUN npm ci && npm run build:expense
+RUN npm ci && npm run build
 RUN cargo build --release
 
 FROM debian:trixie-slim AS runtime

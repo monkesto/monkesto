@@ -182,6 +182,7 @@ pub struct InviteUserById {
     pub invite_id: InviteId,
     pub invitee_id: UserId,
     pub role: MembershipRole,
+    pub(super) global_admin: bool,
     pub authority: Authority,
     pub timestamp: Timestamp,
 }
@@ -218,7 +219,9 @@ impl Decision for InviteUserById {
             return Err(OrganizationError::ExistingMemberInvited(self.invitee_id));
         }
 
-        actor.authorize_admin(self.authority)?;
+        if !self.global_admin {
+            actor.authorize_admin(self.authority)?;
+        }
 
         Ok(vec![UserInvitedById {
             organization_id: self.organization_id,
@@ -241,6 +244,7 @@ pub struct InviteUserByEmail {
     pub invite_id: InviteId,
     pub invitee_email: Email,
     pub role: MembershipRole,
+    pub(super) global_admin: bool,
     pub authority: Authority,
     pub timestamp: Timestamp,
 }
@@ -271,7 +275,9 @@ impl Decision for InviteUserByEmail {
             ));
         }
 
-        actor.authorize_admin(self.authority)?;
+        if !self.global_admin {
+            actor.authorize_admin(self.authority)?;
+        }
 
         Ok(vec![OrganizationEvent::UserInvitedByEmail {
             organization_id: self.organization_id,
@@ -287,6 +293,7 @@ impl Decision for InviteUserByEmail {
 pub struct RevokeInvite {
     pub organization_id: OrganizationId,
     pub invite_id: InviteId,
+    pub(super) global_admin: bool,
     pub authority: Authority,
     pub timestamp: Timestamp,
 }
@@ -318,7 +325,9 @@ impl Decision for RevokeInvite {
             ));
         }
 
-        actor.authorize_admin(self.authority)?;
+        if !self.global_admin {
+            actor.authorize_admin(self.authority)?;
+        }
 
         Ok(vec![OrganizationEvent::InvitationRevoked {
             organization_id: self.organization_id,
@@ -406,14 +415,14 @@ impl OrganizationService {
     ) -> Result<PgEventId, OrganizationError> {
         let org_name = self.get_organization(organization_id).await?.name;
 
-        let invitor_email = if let Some(invitor_id) = authority.user_id() {
-            self.authn_service
-                .fetch_user(invitor_id)
-                .await?
-                .email
-                .to_string()
+        let (invitor_email, global_admin) = if let Some(invitor_id) = authority.user_id() {
+            let user = self.authn_service.fetch_user(invitor_id).await?;
+            (
+                user.email.to_string(),
+                crate::authn::ADMINS.contains(&user.email),
+            )
         } else {
-            "System".to_string()
+            ("System".to_owned(), false)
         };
 
         let invitee_id = match self.authn_service.lookup_user_id(&invitee_email).await {
@@ -431,6 +440,7 @@ impl OrganizationService {
                     invite_id,
                     invitee_id,
                     role,
+                    global_admin,
                     authority,
                     timestamp,
                 })
@@ -443,6 +453,7 @@ impl OrganizationService {
                     invite_id,
                     invitee_email: invitee_email.clone(),
                     role,
+                    global_admin,
                     authority,
                     timestamp,
                 })
@@ -529,11 +540,17 @@ impl OrganizationService {
         authority: Authority,
         timestamp: Timestamp,
     ) -> Result<PgEventId, OrganizationError> {
+        let global_admin = if let Some(id) = authority.user_id() {
+            crate::authn::ADMINS.contains(&self.authn_service.fetch_user(id).await?.email)
+        } else {
+            false
+        };
         Ok(self
             .decision_maker
             .make(RevokeInvite {
                 organization_id,
                 invite_id,
+                global_admin,
                 authority,
                 timestamp,
             })

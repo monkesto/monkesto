@@ -7,6 +7,7 @@ mod signin;
 mod signout;
 mod signup;
 mod store;
+pub(crate) mod stream;
 pub mod user;
 
 use crate::id::Ident;
