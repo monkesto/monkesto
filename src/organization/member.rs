@@ -115,7 +115,7 @@ impl Decision for AddMember {
             OrganizationEvent::MemberAdded {
                 organization_id: self.organization_id,
                 member_id: self.member_id,
-                role: super::MembershipRole::Member,
+                role: invite_state.role,
                 authority: self.authority,
                 timestamp: self.timestamp,
             },
@@ -171,7 +171,7 @@ mod tests {
     use crate::organization::MembershipRole;
 
     #[test]
-    fn acceptance_adds_ordinary_member_and_rejects_existing_admin() {
+    fn acceptance_uses_invited_role_and_rejects_existing_admin() {
         let organization_id = OrganizationId::new();
         let member_id = UserId::new();
         let invite_id = InviteId::new();
@@ -186,22 +186,21 @@ mod tests {
         state.0.status = crate::status::Status::Valid;
         state.1.status = super::super::invitation::InvitationStatus::Active;
         state.1.invitation_kind = InvitationKind::User(member_id);
-        let events = decision.process(&state).unwrap();
-        assert!(matches!(
-            events[0],
-            OrganizationEvent::MemberAdded {
-                role: MembershipRole::Member,
-                ..
-            }
-        ));
-        assert!(
-            matches!(events[1], OrganizationEvent::InvitationAccepted { invite_id: id, .. } if id == invite_id)
-        );
-        for event in events {
-            let stored = crate::monkesto::organization::storage::StoredOrganizationEvent::from(
-                event.clone(),
+        for role in [MembershipRole::Member, MembershipRole::Admin] {
+            state.1.role = role;
+            let events = decision.process(&state).unwrap();
+            assert!(
+                matches!(events[0], OrganizationEvent::MemberAdded { role: actual, .. } if actual == role)
             );
-            assert_eq!(OrganizationEvent::try_from(stored).unwrap(), event);
+            assert!(
+                matches!(events[1], OrganizationEvent::InvitationAccepted { invite_id: id, .. } if id == invite_id)
+            );
+            for event in events {
+                let stored = crate::monkesto::organization::storage::StoredOrganizationEvent::from(
+                    event.clone(),
+                );
+                assert_eq!(OrganizationEvent::try_from(stored).unwrap(), event);
+            }
         }
         state.2.role = Some(MembershipRole::Admin);
         assert!(matches!(

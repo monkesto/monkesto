@@ -28,12 +28,14 @@ message StoredOrganizationEvent {
     required .proto.id.ident.ProtoIdent organization_id = 1;
     required .proto.id.ident.ProtoIdent invitee_id = 2;
     required .proto.id.ident.ProtoIdent invite_id = 3;
+    required MembershipRole role = 4;
   }
 
   message UserInvitedByEmail {
     required .proto.id.ident.ProtoIdent organization_id = 1;
     required string invitee_email = 2;
     required .proto.id.ident.ProtoIdent invite_id = 3;
+    required MembershipRole role = 4;
   }
 
   message InvitationRevoked {

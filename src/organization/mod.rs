@@ -43,8 +43,10 @@ mod event;
 pub mod invitation;
 mod member;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum MembershipRole {
+    #[default]
     Member,
     Admin,
 }
@@ -88,13 +90,8 @@ pub enum OrganizationError {
     InviteIdConflict(InviteId),
     #[error("could not find an invite with the id {0}")]
     InviteNotFound(InviteId),
-    #[error("only the admin of an organization can invite members or delete it")]
+    #[error("organization administration requires appropriate permissions")]
     AuthorityError(()),
-    #[error("can't create an organization with another user as the admin")]
-    AdminDelegation {
-        creator_id: UserId,
-        admin_id: UserId,
-    },
     #[error("can't invite an active member")]
     ExistingMemberInvited(UserId),
     #[error("attempted to add user {expected_id} with {found_id}'s invitation ")]
@@ -137,12 +134,7 @@ impl IntoResponse for OrganizationError {
             }
             AuthorityError(_) => (
                 StatusCode::UNAUTHORIZED,
-                "Only the organization admin can invite members or delete the organization",
-            )
-                .into_response(),
-            AdminDelegation { .. } => (
-                StatusCode::BAD_REQUEST,
-                "Can't create an organization with another user as the admin",
+                "Organization administration requires appropriate permissions",
             )
                 .into_response(),
             ExistingMemberInvited(_) => (
@@ -253,25 +245,46 @@ impl OrganizationService {
     pub async fn create_organization(
         &self,
         organization_id: OrganizationId,
-        admin_id: UserId,
+        admin_email: Email,
         name: Name,
         authority: Authority,
         timestamp: Timestamp,
+        hmac_key: &[u8],
     ) -> Result<PgEventId, OrganizationError> {
-        // ensure the admin exists
-        self.authn_service.fetch_user(admin_id).await?;
-
-        Ok(self
+        let invitor = match authority.actor() {
+            Actor::System => "System".to_owned(),
+            Actor::User(id) => {
+                let user = self.authn_service.fetch_user(id).await?;
+                if !crate::authn::ADMINS.contains(&user.email) {
+                    return Err(OrganizationError::AuthorityError(()));
+                }
+                user.email.to_string()
+            }
+            Actor::Anonymous => return Err(OrganizationError::AuthorityError(())),
+        };
+        let invite_id = InviteId::new();
+        let event_id = self
             .decision_maker
             .make(CreateOrganization {
                 organization_id,
-                admin_id,
-                name,
+                admin_email: admin_email.clone(),
+                invite_id,
+                name: name.clone(),
                 authority,
                 timestamp,
             })
             .await?
-            .event_id())
+            .event_id();
+        self.send_invitation(
+            hmac_key,
+            organization_id,
+            invite_id,
+            &admin_email,
+            name.as_ref(),
+            &invitor,
+        )
+        .await?;
+        Ok(event_id)
     }
 
     pub async fn delete_organization(
@@ -334,7 +347,8 @@ impl StateMutate for OrganizationState {
 #[derive(Debug)]
 pub struct CreateOrganization {
     organization_id: OrganizationId,
-    admin_id: UserId,
+    admin_email: Email,
+    invite_id: InviteId,
     name: Name,
     authority: Authority,
     timestamp: Timestamp,
@@ -360,15 +374,6 @@ impl Decision for CreateOrganization {
             return Err(OrganizationError::AuthorityError(()));
         }
 
-        if let Some(creator_id) = self.authority.user_id()
-            && creator_id != self.admin_id
-        {
-            return Err(OrganizationError::AdminDelegation {
-                creator_id,
-                admin_id: self.admin_id,
-            });
-        }
-
         Ok(vec![
             OrganizationEvent::Created {
                 organization_id: self.organization_id,
@@ -376,9 +381,10 @@ impl Decision for CreateOrganization {
                 authority: self.authority,
                 timestamp: self.timestamp,
             },
-            OrganizationEvent::MemberAdded {
+            OrganizationEvent::UserInvitedByEmail {
                 organization_id: self.organization_id,
-                member_id: self.admin_id,
+                invitee_email: self.admin_email.clone(),
+                invite_id: self.invite_id,
                 role: MembershipRole::Admin,
                 authority: self.authority,
                 timestamp: self.timestamp,
@@ -570,22 +576,24 @@ mod admin_tests {
     }
 
     #[test]
-    fn creation_establishes_admin_membership_and_events_round_trip() {
+    fn creation_invites_initial_admin_and_events_round_trip() {
         let organization_id = OrganizationId::new();
-        let admin_id = UserId::new();
+        let creator_id = UserId::new();
+        let admin_email = Email::try_new("admin@example.com").unwrap();
         let decision = CreateOrganization {
             organization_id,
-            admin_id,
+            admin_email: admin_email.clone(),
+            invite_id: InviteId::new(),
             name: Name::try_new("Example".to_owned()).unwrap(),
-            authority: Authority::Direct(Actor::User(admin_id)),
+            authority: Authority::Direct(Actor::User(creator_id)),
             timestamp: timestamp(),
         };
         let events = decision.process(&decision.state_query()).unwrap();
         assert_eq!(events.len(), 2);
         assert!(matches!(events[0], OrganizationEvent::Created { .. }));
-        assert!(matches!(events[1], OrganizationEvent::MemberAdded {
-            member_id, role: MembershipRole::Admin, ..
-        } if member_id == admin_id));
+        assert!(matches!(events[1], OrganizationEvent::UserInvitedByEmail {
+            ref invitee_email, role: MembershipRole::Admin, ..
+        } if *invitee_email == admin_email));
         for event in events {
             let stored = StoredOrganizationEvent::from(event.clone());
             assert_eq!(OrganizationEvent::try_from(stored).unwrap(), event);
@@ -603,6 +611,7 @@ mod admin_tests {
             organization_id,
             invite_id,
             invitee_id: UserId::new(),
+            role: MembershipRole::Member,
             authority,
             timestamp: timestamp(),
         };
@@ -610,6 +619,7 @@ mod admin_tests {
             organization_id,
             invite_id,
             invitee_email: Email::try_new("new@example.com".to_owned()).unwrap(),
+            role: MembershipRole::Member,
             authority,
             timestamp: timestamp(),
         };

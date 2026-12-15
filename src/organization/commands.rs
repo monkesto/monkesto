@@ -19,6 +19,7 @@ use std::str::FromStr;
 #[derive(Deserialize)]
 pub struct CreateOrganizationForm {
     name: String,
+    admin_email: String,
 }
 
 pub async fn create_organization(
@@ -33,10 +34,11 @@ pub async fn create_organization(
         .organization_service
         .create_organization(
             OrganizationId::new(),
-            user_id,
+            Email::try_new(form.admin_email)?,
             name,
             Authority::Direct(Actor::User(user_id)),
             DefaultTimeProvider.get_time(),
+            &state.hmac_key,
         )
         .await?;
 
@@ -49,6 +51,8 @@ pub async fn create_organization(
 pub struct InviteOrganizationMemberForm {
     organization_id: String,
     invitee_email: String,
+    #[serde(default)]
+    role: super::MembershipRole,
 }
 
 pub async fn invite_user(
@@ -67,6 +71,7 @@ pub async fn invite_user(
             organization_id,
             InviteId::new(),
             invitee_email,
+            form.role,
             Authority::Direct(Actor::User(user_id)),
             DefaultTimeProvider.get_time(),
         )

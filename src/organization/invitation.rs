@@ -3,6 +3,7 @@ use crate::authn::{EmailService, UserId};
 use crate::authority::Authority;
 use crate::email::Email;
 use crate::event_id::GetEventId;
+use crate::organization::MembershipRole;
 use crate::organization::event::OrganizationEvent::UserInvitedById;
 use crate::organization::event::{InvitationEvent, OrganizationEvent};
 use crate::organization::member::MemberState;
@@ -138,6 +139,7 @@ pub struct InviteState {
     pub organization_id: OrganizationId,
     pub invitation_kind: InvitationKind,
     pub status: InvitationStatus,
+    pub role: MembershipRole,
 }
 
 impl InviteState {
@@ -153,13 +155,21 @@ impl InviteState {
 impl StateMutate for InviteState {
     fn mutate(&mut self, event: Self::Event) {
         match event {
-            InvitationEvent::UserInvitedById { invitee_id, .. } => {
+            InvitationEvent::UserInvitedById {
+                invitee_id, role, ..
+            } => {
                 self.invitation_kind = InvitationKind::User(invitee_id);
                 self.status = InvitationStatus::Active;
+                self.role = role;
             }
-            InvitationEvent::UserInvitedByEmail { invitee_email, .. } => {
+            InvitationEvent::UserInvitedByEmail {
+                invitee_email,
+                role,
+                ..
+            } => {
                 self.invitation_kind = InvitationKind::Email(invitee_email);
                 self.status = InvitationStatus::Active;
+                self.role = role;
             }
             InvitationEvent::InvitationAccepted { .. } => self.status = InvitationStatus::Accepted,
             InvitationEvent::InvitationRevoked { .. } => self.status = InvitationStatus::Revoked,
@@ -171,6 +181,7 @@ pub struct InviteUserById {
     pub organization_id: OrganizationId,
     pub invite_id: InviteId,
     pub invitee_id: UserId,
+    pub role: MembershipRole,
     pub authority: Authority,
     pub timestamp: Timestamp,
 }
@@ -213,6 +224,7 @@ impl Decision for InviteUserById {
             organization_id: self.organization_id,
             invitee_id: self.invitee_id,
             invite_id: self.invite_id,
+            role: self.role,
             authority: self.authority,
             timestamp: self.timestamp,
         }])
@@ -228,6 +240,7 @@ pub struct InviteUserByEmail {
     pub organization_id: OrganizationId,
     pub invite_id: InviteId,
     pub invitee_email: Email,
+    pub role: MembershipRole,
     pub authority: Authority,
     pub timestamp: Timestamp,
 }
@@ -264,6 +277,7 @@ impl Decision for InviteUserByEmail {
             organization_id: self.organization_id,
             invitee_email: self.invitee_email.clone(),
             invite_id: self.invite_id,
+            role: self.role,
             authority: self.authority,
             timestamp: self.timestamp,
         }])
@@ -379,12 +393,14 @@ impl OrganizationService {
         Ok(invitations)
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub async fn invite_user(
         &self,
         hmac_key: &[u8],
         organization_id: OrganizationId,
         invite_id: InviteId,
         invitee_email: Email,
+        role: MembershipRole,
         authority: Authority,
         timestamp: Timestamp,
     ) -> Result<PgEventId, OrganizationError> {
@@ -414,6 +430,7 @@ impl OrganizationService {
                     organization_id,
                     invite_id,
                     invitee_id,
+                    role,
                     authority,
                     timestamp,
                 })
@@ -425,6 +442,7 @@ impl OrganizationService {
                     organization_id,
                     invite_id,
                     invitee_email: invitee_email.clone(),
+                    role,
                     authority,
                     timestamp,
                 })
@@ -432,6 +450,28 @@ impl OrganizationService {
                 .event_id()
         };
 
+        self.send_invitation(
+            hmac_key,
+            organization_id,
+            invite_id,
+            &invitee_email,
+            org_name.as_ref(),
+            &invitor_email,
+        )
+        .await?;
+
+        Ok(event_id)
+    }
+
+    pub(super) async fn send_invitation(
+        &self,
+        hmac_key: &[u8],
+        organization_id: OrganizationId,
+        invite_id: InviteId,
+        invitee_email: &Email,
+        org_name: &str,
+        invitor_email: &str,
+    ) -> Result<(), OrganizationError> {
         let invite_path = signed_direct_invite_path(
             hmac_key,
             organization_id,
@@ -479,7 +519,7 @@ impl OrganizationService {
             EmailService::None => {}
         }
 
-        Ok(event_id)
+        Ok(())
     }
 
     pub async fn revoke_invitation(

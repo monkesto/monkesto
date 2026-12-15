@@ -41,11 +41,12 @@ pub enum OrganizationEvent {
         invitee_id: UserId,
         #[id]
         invite_id: InviteId,
+        role: MembershipRole,
         authority: Authority,
         timestamp: Timestamp,
     },
 
-    // this event should only be used when the invitee does not have an existing account
+    // Email invitations also support provisioning an initial admin before account creation.
     // inviting a member by id will still send an invite email
     UserInvitedByEmail {
         #[id]
@@ -54,6 +55,7 @@ pub enum OrganizationEvent {
         invitee_email: Email,
         #[id]
         invite_id: InviteId,
+        role: MembershipRole,
         authority: Authority,
         timestamp: Timestamp,
     },
@@ -128,6 +130,7 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                 organization_id,
                 invitee_id,
                 invite_id,
+                role,
                 authority,
                 timestamp,
             } => {
@@ -136,6 +139,10 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                         organization_id: organization_id.into(),
                         invitee_id: invitee_id.into(),
                         invite_id: invite_id.into(),
+                        role: match role {
+                            MembershipRole::Member => 0,
+                            MembershipRole::Admin => 1,
+                        },
                     });
 
                 (payload, authority, timestamp)
@@ -144,6 +151,7 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                 organization_id,
                 invitee_email,
                 invite_id,
+                role,
                 authority,
                 timestamp,
             } => {
@@ -152,6 +160,10 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                         organization_id: organization_id.into(),
                         invitee_email: invitee_email.to_string(),
                         invite_id: invite_id.into(),
+                        role: match role {
+                            MembershipRole::Member => 0,
+                            MembershipRole::Admin => 1,
+                        },
                     },
                 );
 
@@ -249,6 +261,11 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
                 organization_id: ev.organization_id.try_into()?,
                 invitee_id: ev.invitee_id.try_into()?,
                 invite_id: ev.invite_id.try_into()?,
+                role: match ev.role {
+                    0 => MembershipRole::Member,
+                    1 => MembershipRole::Admin,
+                    _ => return Err(EnumRequired),
+                },
                 authority,
                 timestamp,
             },
@@ -256,6 +273,11 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
                 organization_id: ev.organization_id.try_into()?,
                 invitee_email: Email::try_new(ev.invitee_email)?,
                 invite_id: ev.invite_id.try_into()?,
+                role: match ev.role {
+                    0 => MembershipRole::Member,
+                    1 => MembershipRole::Admin,
+                    _ => return Err(EnumRequired),
+                },
                 authority,
                 timestamp,
             },
