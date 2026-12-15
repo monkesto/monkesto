@@ -207,7 +207,7 @@ impl Decision for InviteUserById {
             return Err(OrganizationError::ExistingMemberInvited(self.invitee_id));
         }
 
-        actor.authorize_owner(self.authority)?;
+        actor.authorize_admin(self.authority)?;
 
         Ok(vec![UserInvitedById {
             organization_id: self.organization_id,
@@ -258,7 +258,7 @@ impl Decision for InviteUserByEmail {
             ));
         }
 
-        actor.authorize_owner(self.authority)?;
+        actor.authorize_admin(self.authority)?;
 
         Ok(vec![OrganizationEvent::UserInvitedByEmail {
             organization_id: self.organization_id,
@@ -304,7 +304,7 @@ impl Decision for RevokeInvite {
             ));
         }
 
-        actor.authorize_owner(self.authority)?;
+        actor.authorize_admin(self.authority)?;
 
         Ok(vec![OrganizationEvent::InvitationRevoked {
             organization_id: self.organization_id,

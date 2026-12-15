@@ -196,7 +196,7 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                     member_id: member_id.into(),
                     role: match role {
                         MembershipRole::Member => 0,
-                        MembershipRole::Owner => 1,
+                        MembershipRole::Admin => 1,
                     },
                 });
 
@@ -276,7 +276,7 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
                 member_id: ev.member_id.try_into()?,
                 role: match ev.role {
                     0 => MembershipRole::Member,
-                    1 => MembershipRole::Owner,
+                    1 => MembershipRole::Admin,
                     _ => return Err(EnumRequired),
                 },
                 authority,

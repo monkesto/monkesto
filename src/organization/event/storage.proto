@@ -10,7 +10,7 @@ import "id/ident.proto";
 
 enum MembershipRole {
   MEMBER = 0;
-  OWNER = 1;
+  ADMIN = 1;
 }
 
 message StoredOrganizationEvent {

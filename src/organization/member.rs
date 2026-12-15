@@ -49,11 +49,11 @@ impl MemberState {
         Self::new(organization_id, authority.user_id().unwrap_or_default())
     }
 
-    pub fn authorize_owner(&self, authority: Authority) -> Result<(), OrganizationError> {
+    pub fn authorize_admin(&self, authority: Authority) -> Result<(), OrganizationError> {
         match authority.actor() {
             Actor::System => Ok(()),
             Actor::User(id)
-                if id == self.member_id && self.role == Some(super::MembershipRole::Owner) =>
+                if id == self.member_id && self.role == Some(super::MembershipRole::Admin) =>
             {
                 Ok(())
             }
@@ -171,7 +171,7 @@ mod tests {
     use crate::organization::MembershipRole;
 
     #[test]
-    fn acceptance_adds_ordinary_member_and_rejects_existing_owner() {
+    fn acceptance_adds_ordinary_member_and_rejects_existing_admin() {
         let organization_id = OrganizationId::new();
         let member_id = UserId::new();
         let invite_id = InviteId::new();
@@ -203,7 +203,7 @@ mod tests {
             );
             assert_eq!(OrganizationEvent::try_from(stored).unwrap(), event);
         }
-        state.2.role = Some(MembershipRole::Owner);
+        state.2.role = Some(MembershipRole::Admin);
         assert!(matches!(
             decision.process(&state),
             Err(OrganizationError::ExistingMemberInvited(_))

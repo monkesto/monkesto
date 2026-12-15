@@ -46,7 +46,7 @@ mod member;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MembershipRole {
     Member,
-    Owner,
+    Admin,
 }
 
 id!(OrganizationId, Ident::new16());
@@ -88,12 +88,12 @@ pub enum OrganizationError {
     InviteIdConflict(InviteId),
     #[error("could not find an invite with the id {0}")]
     InviteNotFound(InviteId),
-    #[error("only the owner of an organization can invite members or delete it")]
+    #[error("only the admin of an organization can invite members or delete it")]
     AuthorityError(()),
-    #[error("can't create an organization with another user as the owner")]
-    OwnerDelegation {
+    #[error("can't create an organization with another user as the admin")]
+    AdminDelegation {
         creator_id: UserId,
-        owner_id: UserId,
+        admin_id: UserId,
     },
     #[error("can't invite an active member")]
     ExistingMemberInvited(UserId),
@@ -137,12 +137,12 @@ impl IntoResponse for OrganizationError {
             }
             AuthorityError(_) => (
                 StatusCode::UNAUTHORIZED,
-                "Only the organization owner can invite members or delete the organization",
+                "Only the organization admin can invite members or delete the organization",
             )
                 .into_response(),
-            OwnerDelegation { .. } => (
+            AdminDelegation { .. } => (
                 StatusCode::BAD_REQUEST,
-                "Can't create an organization with another user as the owner",
+                "Can't create an organization with another user as the admin",
             )
                 .into_response(),
             ExistingMemberInvited(_) => (
@@ -253,19 +253,19 @@ impl OrganizationService {
     pub async fn create_organization(
         &self,
         organization_id: OrganizationId,
-        owner_id: UserId,
+        admin_id: UserId,
         name: Name,
         authority: Authority,
         timestamp: Timestamp,
     ) -> Result<PgEventId, OrganizationError> {
-        // ensure the owner exists
-        self.authn_service.fetch_user(owner_id).await?;
+        // ensure the admin exists
+        self.authn_service.fetch_user(admin_id).await?;
 
         Ok(self
             .decision_maker
             .make(CreateOrganization {
                 organization_id,
-                owner_id,
+                admin_id,
                 name,
                 authority,
                 timestamp,
@@ -334,7 +334,7 @@ impl StateMutate for OrganizationState {
 #[derive(Debug)]
 pub struct CreateOrganization {
     organization_id: OrganizationId,
-    owner_id: UserId,
+    admin_id: UserId,
     name: Name,
     authority: Authority,
     timestamp: Timestamp,
@@ -361,11 +361,11 @@ impl Decision for CreateOrganization {
         }
 
         if let Some(creator_id) = self.authority.user_id()
-            && creator_id != self.owner_id
+            && creator_id != self.admin_id
         {
-            return Err(OrganizationError::OwnerDelegation {
+            return Err(OrganizationError::AdminDelegation {
                 creator_id,
-                owner_id: self.owner_id,
+                admin_id: self.admin_id,
             });
         }
 
@@ -378,8 +378,8 @@ impl Decision for CreateOrganization {
             },
             OrganizationEvent::MemberAdded {
                 organization_id: self.organization_id,
-                member_id: self.owner_id,
-                role: MembershipRole::Owner,
+                member_id: self.admin_id,
+                role: MembershipRole::Admin,
                 authority: self.authority,
                 timestamp: self.timestamp,
             },
@@ -415,7 +415,7 @@ impl Decision for DeleteOrganization {
             ));
         }
 
-        actor.authorize_owner(self.authority)?;
+        actor.authorize_admin(self.authority)?;
 
         Ok(vec![OrganizationEvent::Deleted {
             organization_id: self.organization_id,
@@ -512,7 +512,7 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 role,
                 ..
             } => {
-                sqlx::query!("INSERT INTO organization_members (organization_id, member_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", organization_id as OrganizationId, member_id as UserId, match role { MembershipRole::Member => "member", MembershipRole::Owner => "owner" })
+                sqlx::query!("INSERT INTO organization_members (organization_id, member_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", organization_id as OrganizationId, member_id as UserId, match role { MembershipRole::Member => "member", MembershipRole::Admin => "admin" })
                     .execute(&conn).await?;
             }
             OrganizationEvent::InvitationAccepted {
@@ -561,7 +561,7 @@ pub(crate) async fn event_listener(
 }
 
 #[cfg(test)]
-mod ownership_tests {
+mod admin_tests {
     use super::*;
     use crate::organization::member::MemberState;
 
@@ -570,22 +570,22 @@ mod ownership_tests {
     }
 
     #[test]
-    fn creation_establishes_owner_membership_and_events_round_trip() {
+    fn creation_establishes_admin_membership_and_events_round_trip() {
         let organization_id = OrganizationId::new();
-        let owner_id = UserId::new();
+        let admin_id = UserId::new();
         let decision = CreateOrganization {
             organization_id,
-            owner_id,
+            admin_id,
             name: Name::try_new("Example".to_owned()).unwrap(),
-            authority: Authority::Direct(Actor::User(owner_id)),
+            authority: Authority::Direct(Actor::User(admin_id)),
             timestamp: timestamp(),
         };
         let events = decision.process(&decision.state_query()).unwrap();
         assert_eq!(events.len(), 2);
         assert!(matches!(events[0], OrganizationEvent::Created { .. }));
         assert!(matches!(events[1], OrganizationEvent::MemberAdded {
-            member_id, role: MembershipRole::Owner, ..
-        } if member_id == owner_id));
+            member_id, role: MembershipRole::Admin, ..
+        } if member_id == admin_id));
         for event in events {
             let stored = StoredOrganizationEvent::from(event.clone());
             assert_eq!(OrganizationEvent::try_from(stored).unwrap(), event);
@@ -593,7 +593,7 @@ mod ownership_tests {
     }
 
     #[test]
-    fn invitations_and_revocation_require_owner_membership() {
+    fn invitations_and_revocation_require_admin_membership() {
         use invitation::{InvitationStatus, InviteUserByEmail, InviteUserById, RevokeInvite};
         let organization_id = OrganizationId::new();
         let actor_id = UserId::new();
@@ -622,9 +622,9 @@ mod ownership_tests {
         for role in [
             None,
             Some(MembershipRole::Member),
-            Some(MembershipRole::Owner),
+            Some(MembershipRole::Admin),
         ] {
-            let allowed = role == Some(MembershipRole::Owner);
+            let allowed = role == Some(MembershipRole::Admin);
             let mut state = by_id.state_query();
             state.0.status = Status::Valid;
             state.2.role = role;
@@ -639,7 +639,7 @@ mod ownership_tests {
     }
 
     #[test]
-    fn deletion_requires_active_owner_membership() {
+    fn deletion_requires_active_admin_membership() {
         let organization_id = OrganizationId::new();
         let user_id = UserId::new();
         let decision = DeleteOrganization {
@@ -656,7 +656,7 @@ mod ownership_tests {
                 Err(OrganizationError::AuthorityError(()))
             ));
         }
-        state.1.role = Some(MembershipRole::Owner);
+        state.1.role = Some(MembershipRole::Admin);
         assert!(decision.process(&state).is_ok());
         state.1.mutate(event::MemberEvent::MemberRemoved {
             organization_id,
@@ -667,7 +667,7 @@ mod ownership_tests {
         assert!(decision.process(&state).is_err());
         assert!(
             MemberState::new(organization_id, user_id)
-                .authorize_owner(Authority::Direct(Actor::Anonymous))
+                .authorize_admin(Authority::Direct(Actor::Anonymous))
                 .is_err()
         );
     }
