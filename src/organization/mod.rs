@@ -43,6 +43,12 @@ mod event;
 pub mod invitation;
 mod member;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MembershipRole {
+    Member,
+    Owner,
+}
+
 id!(OrganizationId, Ident::new16());
 id!(InviteId, Ident::new16());
 
@@ -198,7 +204,6 @@ pub struct OrganizationService {
 #[derive(Debug)]
 pub struct Organization {
     pub organization_id: OrganizationId,
-    pub owner: UserId,
     pub name: Name,
 }
 
@@ -238,7 +243,7 @@ impl OrganizationService {
     ) -> Result<Organization, OrganizationError> {
         sqlx::query_as!(
             Organization,
-            r#"SELECT organization_id as "organization_id: OrganizationId", owner as "owner: UserId", name as "name: Name" FROM organizations WHERE organization_id = $1"#,
+            r#"SELECT organization_id as "organization_id: OrganizationId", name as "name: Name" FROM organizations WHERE organization_id = $1"#,
             organization_id as OrganizationId,
         ).fetch_optional(&self.projection_pool)
             .await?
@@ -300,7 +305,6 @@ impl OrganizationService {
 pub struct OrganizationState {
     #[id]
     pub organization_id: OrganizationId,
-    pub owner_id: UserId,
     pub status: Status,
 }
 
@@ -316,9 +320,8 @@ impl OrganizationState {
 impl StateMutate for OrganizationState {
     fn mutate(&mut self, event: OrgEvent) {
         match event {
-            OrgEvent::Created { owner_id, .. } => {
+            OrgEvent::Created { .. } => {
                 self.status = Status::Valid;
-                self.owner_id = owner_id;
             }
 
             OrgEvent::Deleted { .. } => {
@@ -353,6 +356,10 @@ impl Decision for CreateOrganization {
             ));
         }
 
+        if matches!(self.authority.actor(), Actor::Anonymous) {
+            return Err(OrganizationError::AuthorityError(()));
+        }
+
         if let Some(creator_id) = self.authority.user_id()
             && creator_id != self.owner_id
         {
@@ -362,13 +369,21 @@ impl Decision for CreateOrganization {
             });
         }
 
-        Ok(vec![OrganizationEvent::Created {
-            organization_id: self.organization_id,
-            name: self.name.clone(),
-            owner_id: self.owner_id,
-            authority: self.authority,
-            timestamp: self.timestamp,
-        }])
+        Ok(vec![
+            OrganizationEvent::Created {
+                organization_id: self.organization_id,
+                name: self.name.clone(),
+                authority: self.authority,
+                timestamp: self.timestamp,
+            },
+            OrganizationEvent::MemberAdded {
+                organization_id: self.organization_id,
+                member_id: self.owner_id,
+                role: MembershipRole::Owner,
+                authority: self.authority,
+                timestamp: self.timestamp,
+            },
+        ])
     }
 }
 
@@ -381,28 +396,26 @@ pub struct DeleteOrganization {
 
 impl Decision for DeleteOrganization {
     type Event = OrganizationEvent;
-    type StateQuery = OrganizationState;
+    type StateQuery = (OrganizationState, member::MemberState);
     type Error = OrganizationError;
     fn state_query(&self) -> Self::StateQuery {
-        OrganizationState::new(self.organization_id)
+        (
+            OrganizationState::new(self.organization_id),
+            member::MemberState::for_authority(self.organization_id, self.authority),
+        )
     }
 
-    fn process(&self, org_state: &Self::StateQuery) -> Result<Vec<Self::Event>, Self::Error> {
+    fn process(
+        &self,
+        (org_state, actor): &Self::StateQuery,
+    ) -> Result<Vec<Self::Event>, Self::Error> {
         if !org_state.status.valid() {
             return Err(OrganizationError::OrganizationNotFound(
                 self.organization_id,
             ));
         }
 
-        match self.authority.actor() {
-            Actor::User(user_id) => {
-                if user_id != org_state.owner_id {
-                    return Err(OrganizationError::AuthorityError(()));
-                }
-            }
-            Actor::System => {}
-            Actor::Anonymous => return Err(OrganizationError::AuthorityError(())),
-        }
+        actor.authorize_owner(self.authority)?;
 
         Ok(vec![OrganizationEvent::Deleted {
             organization_id: self.organization_id,
@@ -433,14 +446,12 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
         match event.into_inner() {
             OrganizationEvent::Created {
                 organization_id,
-                owner_id,
                 name,
                 ..
             } => {
                 sqlx::query!(
-                    r#"INSERT INTO organizations (organization_id, owner, name) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"#,
+                    r#"INSERT INTO organizations (organization_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
                     organization_id as OrganizationId,
-                    owner_id as UserId,
                     name as Name,
                 ).execute(&conn).await?;
             }
@@ -498,24 +509,19 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
             OrganizationEvent::MemberAdded {
                 organization_id,
                 member_id,
+                role,
+                ..
+            } => {
+                sqlx::query!("INSERT INTO organization_members (organization_id, member_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", organization_id as OrganizationId, member_id as UserId, match role { MembershipRole::Member => "member", MembershipRole::Owner => "owner" })
+                    .execute(&conn).await?;
+            }
+            OrganizationEvent::InvitationAccepted {
+                organization_id,
                 invite_id,
                 ..
             } => {
-                sqlx::query!(r#"INSERT INTO organization_members (organization_id, member_id) VALUES ($1, $2) ON CONFLICT DO NOTHING "#,
-                organization_id as OrganizationId,
-                member_id as UserId
-                ).execute(&conn).await?;
-
-                // delete the invitation now that it has been accepted
-                sqlx::query!(r#"DELETE FROM pending_direct_id_organization_invitations WHERE organization_id = $1 AND invite_id = $2"#,
-                    organization_id as OrganizationId,
-                    invite_id as InviteId
-                ).execute(&conn).await?;
-
-                sqlx::query!(r#"DELETE FROM pending_direct_email_organization_invitations WHERE organization_id = $1 AND invite_id = $2"#,
-                    organization_id as OrganizationId,
-                    invite_id as InviteId
-                ).execute(&conn).await?;
+                sqlx::query!("DELETE FROM pending_direct_id_organization_invitations WHERE organization_id = $1 AND invite_id = $2", organization_id as OrganizationId, invite_id as InviteId).execute(&conn).await?;
+                sqlx::query!("DELETE FROM pending_direct_email_organization_invitations WHERE organization_id = $1 AND invite_id = $2", organization_id as OrganizationId, invite_id as InviteId).execute(&conn).await?;
             }
             OrganizationEvent::MemberRemoved {
                 organization_id,
@@ -552,4 +558,117 @@ pub(crate) async fn event_listener(
         .start_with_shutdown(shutdown())
         .await
         .expect("event listener failed");
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    use crate::organization::member::MemberState;
+
+    fn timestamp() -> Timestamp {
+        Timestamp("2026-12-15T12:00:00Z".parse().unwrap())
+    }
+
+    #[test]
+    fn creation_establishes_owner_membership_and_events_round_trip() {
+        let organization_id = OrganizationId::new();
+        let owner_id = UserId::new();
+        let decision = CreateOrganization {
+            organization_id,
+            owner_id,
+            name: Name::try_new("Example".to_owned()).unwrap(),
+            authority: Authority::Direct(Actor::User(owner_id)),
+            timestamp: timestamp(),
+        };
+        let events = decision.process(&decision.state_query()).unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(events[0], OrganizationEvent::Created { .. }));
+        assert!(matches!(events[1], OrganizationEvent::MemberAdded {
+            member_id, role: MembershipRole::Owner, ..
+        } if member_id == owner_id));
+        for event in events {
+            let stored = StoredOrganizationEvent::from(event.clone());
+            assert_eq!(OrganizationEvent::try_from(stored).unwrap(), event);
+        }
+    }
+
+    #[test]
+    fn invitations_and_revocation_require_owner_membership() {
+        use invitation::{InvitationStatus, InviteUserByEmail, InviteUserById, RevokeInvite};
+        let organization_id = OrganizationId::new();
+        let actor_id = UserId::new();
+        let authority = Authority::Direct(Actor::User(actor_id));
+        let invite_id = InviteId::new();
+        let by_id = InviteUserById {
+            organization_id,
+            invite_id,
+            invitee_id: UserId::new(),
+            authority,
+            timestamp: timestamp(),
+        };
+        let by_email = InviteUserByEmail {
+            organization_id,
+            invite_id,
+            invitee_email: Email::try_new("new@example.com".to_owned()).unwrap(),
+            authority,
+            timestamp: timestamp(),
+        };
+        let revoke = RevokeInvite {
+            organization_id,
+            invite_id,
+            authority,
+            timestamp: timestamp(),
+        };
+        for role in [
+            None,
+            Some(MembershipRole::Member),
+            Some(MembershipRole::Owner),
+        ] {
+            let allowed = role == Some(MembershipRole::Owner);
+            let mut state = by_id.state_query();
+            state.0.status = Status::Valid;
+            state.2.role = role;
+            assert_eq!(by_id.process(&state).is_ok(), allowed);
+            let mut state = by_email.state_query();
+            state.0.status = Status::Valid;
+            state.2.role = role;
+            assert_eq!(by_email.process(&state).is_ok(), allowed);
+            state.1.status = InvitationStatus::Active;
+            assert_eq!(revoke.process(&state).is_ok(), allowed);
+        }
+    }
+
+    #[test]
+    fn deletion_requires_active_owner_membership() {
+        let organization_id = OrganizationId::new();
+        let user_id = UserId::new();
+        let decision = DeleteOrganization {
+            organization_id,
+            authority: Authority::Direct(Actor::User(user_id)),
+            timestamp: timestamp(),
+        };
+        let mut state = decision.state_query();
+        state.0.status = Status::Valid;
+        for role in [None, Some(MembershipRole::Member)] {
+            state.1.role = role;
+            assert!(matches!(
+                decision.process(&state),
+                Err(OrganizationError::AuthorityError(()))
+            ));
+        }
+        state.1.role = Some(MembershipRole::Owner);
+        assert!(decision.process(&state).is_ok());
+        state.1.mutate(event::MemberEvent::MemberRemoved {
+            organization_id,
+            member_id: user_id,
+            authority: decision.authority,
+            timestamp: timestamp(),
+        });
+        assert!(decision.process(&state).is_err());
+        assert!(
+            MemberState::new(organization_id, user_id)
+                .authorize_owner(Authority::Direct(Actor::Anonymous))
+                .is_err()
+        );
+    }
 }

@@ -37,7 +37,6 @@ PRIMARY KEY (role_id, actor)
 
 CREATE TABLE IF NOT EXISTS organizations (
     organization_id TEXT NOT NULL,
-    owner TEXT NOT NULL,
     name TEXT NOT NULL
 );
 
@@ -55,5 +54,6 @@ CREATE TABLE IF NOT EXISTS pending_direct_email_organization_invitations (
 
 CREATE TABLE IF NOT EXISTS organization_members (
     organization_id TEXT NOT NULL,
-    member_id TEXT NOT NULL
+    member_id TEXT NOT NULL,
+    role TEXT NOT NULL
 );

@@ -18,7 +18,7 @@ pub struct MemberState {
     pub organization_id: OrganizationId,
     #[id]
     pub member_id: UserId,
-    pub current_member: bool,
+    pub role: Option<super::MembershipRole>,
 }
 
 impl MemberState {
@@ -26,7 +26,7 @@ impl MemberState {
         Self {
             organization_id,
             member_id,
-            current_member: false,
+            role: None,
         }
     }
 }
@@ -34,12 +34,30 @@ impl MemberState {
 impl StateMutate for MemberState {
     fn mutate(&mut self, event: Self::Event) {
         match event {
-            MemberEvent::MemberAdded { .. } => {
-                self.current_member = true;
+            MemberEvent::MemberAdded { role, .. } => {
+                self.role = Some(role);
             }
             MemberEvent::MemberRemoved { .. } => {
-                self.current_member = false;
+                self.role = None;
             }
+        }
+    }
+}
+
+impl MemberState {
+    pub fn for_authority(organization_id: OrganizationId, authority: Authority) -> Self {
+        Self::new(organization_id, authority.user_id().unwrap_or_default())
+    }
+
+    pub fn authorize_owner(&self, authority: Authority) -> Result<(), OrganizationError> {
+        match authority.actor() {
+            Actor::System => Ok(()),
+            Actor::User(id)
+                if id == self.member_id && self.role == Some(super::MembershipRole::Owner) =>
+            {
+                Ok(())
+            }
+            _ => Err(OrganizationError::AuthorityError(())),
         }
     }
 }
@@ -79,7 +97,7 @@ impl Decision for AddMember {
             ));
         }
 
-        if member_state.current_member {
+        if member_state.role.is_some() {
             return Err(OrganizationError::ExistingMemberInvited(self.member_id));
         }
 
@@ -93,13 +111,21 @@ impl Decision for AddMember {
             });
         }
 
-        Ok(vec![OrganizationEvent::MemberAdded {
-            organization_id: self.organization_id,
-            member_id: self.member_id,
-            invite_id: self.invite_id,
-            authority: self.authority,
-            timestamp: self.timestamp,
-        }])
+        Ok(vec![
+            OrganizationEvent::MemberAdded {
+                organization_id: self.organization_id,
+                member_id: self.member_id,
+                role: super::MembershipRole::Member,
+                authority: self.authority,
+                timestamp: self.timestamp,
+            },
+            OrganizationEvent::InvitationAccepted {
+                organization_id: self.organization_id,
+                invite_id: self.invite_id,
+                authority: self.authority,
+                timestamp: self.timestamp,
+            },
+        ])
     }
 }
 
@@ -131,10 +157,56 @@ impl OrganizationService {
                 organization_id,
                 member_id,
                 invite_id,
-                authority: Authority::Direct(Actor::System),
+                authority: Authority::Direct(Actor::User(member_id)),
                 timestamp,
             })
             .await?
             .event_id())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::organization::MembershipRole;
+
+    #[test]
+    fn acceptance_adds_ordinary_member_and_rejects_existing_owner() {
+        let organization_id = OrganizationId::new();
+        let member_id = UserId::new();
+        let invite_id = InviteId::new();
+        let decision = AddMember {
+            organization_id,
+            member_id,
+            invite_id,
+            authority: Authority::Direct(Actor::User(member_id)),
+            timestamp: Timestamp("2026-12-15T12:00:00Z".parse().unwrap()),
+        };
+        let mut state = decision.state_query();
+        state.0.status = crate::status::Status::Valid;
+        state.1.status = super::super::invitation::InvitationStatus::Active;
+        state.1.invitation_kind = InvitationKind::User(member_id);
+        let events = decision.process(&state).unwrap();
+        assert!(matches!(
+            events[0],
+            OrganizationEvent::MemberAdded {
+                role: MembershipRole::Member,
+                ..
+            }
+        ));
+        assert!(
+            matches!(events[1], OrganizationEvent::InvitationAccepted { invite_id: id, .. } if id == invite_id)
+        );
+        for event in events {
+            let stored = crate::monkesto::organization::storage::StoredOrganizationEvent::from(
+                event.clone(),
+            );
+            assert_eq!(OrganizationEvent::try_from(stored).unwrap(), event);
+        }
+        state.2.role = Some(MembershipRole::Owner);
+        assert!(matches!(
+            decision.process(&state),
+            Err(OrganizationError::ExistingMemberInvited(_))
+        ));
     }
 }

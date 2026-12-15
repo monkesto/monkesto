@@ -8,7 +8,7 @@ use crate::monkesto::organization::storage::StoredOrganizationEvent;
 use crate::monkesto::organization::storage::stored_organization_event;
 use crate::monkesto::organization::storage::stored_organization_event::PayloadKind;
 use crate::name::Name;
-use crate::organization::{InviteId, OrganizationId};
+use crate::organization::{InviteId, MembershipRole, OrganizationId};
 use crate::proto::DecodeError;
 use crate::proto::DecodeError::EnumRequired;
 use crate::time::Timestamp;
@@ -16,14 +16,12 @@ use disintegrate::Event;
 
 #[derive(Clone, Debug, PartialEq, Eq, Event)]
 #[stream(OrgEvent, [Created, Deleted])]
-#[stream(InvitationEvent, [UserInvitedById, UserInvitedByEmail, MemberAdded, InvitationRevoked])]
+#[stream(InvitationEvent, [UserInvitedById, UserInvitedByEmail, InvitationAccepted, InvitationRevoked])]
 #[stream(MemberEvent, [MemberAdded, MemberRemoved])]
 pub enum OrganizationEvent {
     Created {
         #[id]
         organization_id: OrganizationId,
-        #[id]
-        owner_id: UserId,
         name: Name,
         authority: Authority,
         timestamp: Timestamp,
@@ -69,13 +67,21 @@ pub enum OrganizationEvent {
         timestamp: Timestamp,
     },
 
+    InvitationAccepted {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        invite_id: InviteId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+
     MemberAdded {
         #[id]
         organization_id: OrganizationId,
         #[id]
         member_id: UserId,
-        #[id]
-        invite_id: InviteId,
+        role: MembershipRole,
         authority: Authority,
         timestamp: Timestamp,
     },
@@ -95,14 +101,12 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
         let (payload, authority, timestamp) = match organization_event {
             OrganizationEvent::Created {
                 organization_id,
-                owner_id,
                 name,
                 authority,
                 timestamp,
             } => {
                 let payload = PayloadKind::Created(stored_organization_event::Created {
                     organization_id: organization_id.into(),
-                    owner_id: owner_id.into(),
                     name: name.to_string(),
                 });
 
@@ -167,17 +171,33 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
 
                 (payload, authority, timestamp)
             }
+            OrganizationEvent::InvitationAccepted {
+                organization_id,
+                invite_id,
+                authority,
+                timestamp,
+            } => (
+                PayloadKind::InvitationAccepted(stored_organization_event::InvitationAccepted {
+                    organization_id: organization_id.into(),
+                    invite_id: invite_id.into(),
+                }),
+                authority,
+                timestamp,
+            ),
             OrganizationEvent::MemberAdded {
                 organization_id,
                 member_id,
-                invite_id,
+                role,
                 authority,
                 timestamp,
             } => {
                 let payload = PayloadKind::MemberAdded(stored_organization_event::MemberAdded {
                     organization_id: organization_id.into(),
                     member_id: member_id.into(),
-                    invite_id: invite_id.into(),
+                    role: match role {
+                        MembershipRole::Member => 0,
+                        MembershipRole::Owner => 1,
+                    },
                 });
 
                 (payload, authority, timestamp)
@@ -216,7 +236,6 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
         let event = match event.payload_kind.ok_or(EnumRequired)? {
             PayloadKind::Created(ev) => OrganizationEvent::Created {
                 organization_id: ev.organization_id.try_into()?,
-                owner_id: ev.owner_id.try_into()?,
                 name: Name::try_new(ev.name)?,
                 authority,
                 timestamp,
@@ -246,10 +265,20 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
                 authority,
                 timestamp,
             },
+            PayloadKind::InvitationAccepted(ev) => OrganizationEvent::InvitationAccepted {
+                organization_id: ev.organization_id.try_into()?,
+                invite_id: ev.invite_id.try_into()?,
+                authority,
+                timestamp,
+            },
             PayloadKind::MemberAdded(ev) => OrganizationEvent::MemberAdded {
                 organization_id: ev.organization_id.try_into()?,
                 member_id: ev.member_id.try_into()?,
-                invite_id: ev.invite_id.try_into()?,
+                role: match ev.role {
+                    0 => MembershipRole::Member,
+                    1 => MembershipRole::Owner,
+                    _ => return Err(EnumRequired),
+                },
                 authority,
                 timestamp,
             },

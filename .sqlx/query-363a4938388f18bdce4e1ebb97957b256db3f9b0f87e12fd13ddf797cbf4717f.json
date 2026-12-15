@@ -6,22 +6,22 @@
       {
         "ordinal": 0,
         "name": "id: PasskeyId",
-        "type_info": "Text"
+        "type_info": "Bytea"
       },
       {
         "ordinal": 1,
         "name": "user_id: UserId",
-        "type_info": "Text"
+        "type_info": "Bytea"
       },
       {
         "ordinal": 2,
         "name": "passkey: CorePasskey",
-        "type_info": "Text"
+        "type_info": "Bytea"
       }
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Bytea"
       ]
     },
     "nullable": [

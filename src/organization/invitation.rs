@@ -1,6 +1,6 @@
 use crate::authn::user::UserError;
 use crate::authn::{EmailService, UserId};
-use crate::authority::{Actor, Authority};
+use crate::authority::Authority;
 use crate::email::Email;
 use crate::event_id::GetEventId;
 use crate::organization::event::OrganizationEvent::UserInvitedById;
@@ -161,12 +161,8 @@ impl StateMutate for InviteState {
                 self.invitation_kind = InvitationKind::Email(invitee_email);
                 self.status = InvitationStatus::Active;
             }
-            InvitationEvent::MemberAdded { .. } => {
-                self.status = InvitationStatus::Accepted;
-            }
-            InvitationEvent::InvitationRevoked { .. } => {
-                self.status = InvitationStatus::Revoked;
-            }
+            InvitationEvent::InvitationAccepted { .. } => self.status = InvitationStatus::Accepted,
+            InvitationEvent::InvitationRevoked { .. } => self.status = InvitationStatus::Revoked,
         }
     }
 }
@@ -181,20 +177,21 @@ pub struct InviteUserById {
 
 impl Decision for InviteUserById {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, InviteState, MemberState);
+    type StateQuery = (OrganizationState, InviteState, MemberState, MemberState);
     type Error = OrganizationError;
 
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
             InviteState::new(self.organization_id, self.invite_id),
+            MemberState::for_authority(self.organization_id, self.authority),
             MemberState::new(self.organization_id, self.invitee_id),
         )
     }
 
     fn process(
         &self,
-        (org_state, invite_state, member_state): &Self::StateQuery,
+        (org_state, invite_state, actor, member_state): &Self::StateQuery,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if invite_state.status.found() {
             return Err(OrganizationError::InviteIdConflict(self.invite_id));
@@ -206,19 +203,11 @@ impl Decision for InviteUserById {
             ));
         }
 
-        if member_state.current_member {
+        if member_state.role.is_some() {
             return Err(OrganizationError::ExistingMemberInvited(self.invitee_id));
         }
 
-        match self.authority.actor() {
-            Actor::User(user_id) => {
-                if user_id != org_state.owner_id {
-                    return Err(OrganizationError::AuthorityError(()));
-                }
-            }
-            Actor::System => {}
-            Actor::Anonymous => return Err(OrganizationError::AuthorityError(())),
-        }
+        actor.authorize_owner(self.authority)?;
 
         Ok(vec![UserInvitedById {
             organization_id: self.organization_id,
@@ -245,18 +234,19 @@ pub struct InviteUserByEmail {
 
 impl Decision for InviteUserByEmail {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, InviteState);
+    type StateQuery = (OrganizationState, InviteState, MemberState);
     type Error = OrganizationError;
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
             InviteState::new(self.organization_id, self.invite_id),
+            MemberState::for_authority(self.organization_id, self.authority),
         )
     }
 
     fn process(
         &self,
-        (org_state, invite_state): &Self::StateQuery,
+        (org_state, invite_state, actor): &Self::StateQuery,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if invite_state.status.found() {
             return Err(OrganizationError::InviteIdConflict(self.invite_id));
@@ -268,15 +258,7 @@ impl Decision for InviteUserByEmail {
             ));
         }
 
-        match self.authority.actor() {
-            Actor::User(user_id) => {
-                if user_id != org_state.owner_id {
-                    return Err(OrganizationError::AuthorityError(()));
-                }
-            }
-            Actor::System => {}
-            Actor::Anonymous => return Err(OrganizationError::AuthorityError(())),
-        }
+        actor.authorize_owner(self.authority)?;
 
         Ok(vec![OrganizationEvent::UserInvitedByEmail {
             organization_id: self.organization_id,
@@ -297,19 +279,20 @@ pub struct RevokeInvite {
 
 impl Decision for RevokeInvite {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, InviteState);
+    type StateQuery = (OrganizationState, InviteState, MemberState);
     type Error = OrganizationError;
 
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
             InviteState::new(self.organization_id, self.invite_id),
+            MemberState::for_authority(self.organization_id, self.authority),
         )
     }
 
     fn process(
         &self,
-        (org_state, invite_state): &Self::StateQuery,
+        (org_state, invite_state, actor): &Self::StateQuery,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if !invite_state.status.active() {
             return Err(OrganizationError::InviteNotFound(self.invite_id));
@@ -321,15 +304,7 @@ impl Decision for RevokeInvite {
             ));
         }
 
-        match self.authority.actor() {
-            Actor::User(user_id) => {
-                if user_id != org_state.owner_id {
-                    return Err(OrganizationError::AuthorityError(()));
-                }
-            }
-            Actor::System => {}
-            Actor::Anonymous => return Err(OrganizationError::AuthorityError(())),
-        }
+        actor.authorize_owner(self.authority)?;
 
         Ok(vec![OrganizationEvent::InvitationRevoked {
             organization_id: self.organization_id,
