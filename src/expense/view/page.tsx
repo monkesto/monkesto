@@ -5,8 +5,8 @@ import { MileageRecordedSchema, type MileageRecorded } from "../../../target/pro
 
 const recordedAt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-export function ExpensePage(handle: Handle) {
-  const organizationId = location.pathname.split("/")[2] || "";
+export function ExpensePage(handle: Handle<{ organizationId: string; onAccessLost: () => void }>) {
+  const organizationId = handle.props.organizationId;
   const mileageHistory = new Map<string, MileageRecorded>();
   let feed: EventSource | undefined;
   let connection = 0;
@@ -35,6 +35,7 @@ export function ExpensePage(handle: Handle) {
       if (!response.ok) {
         showUnavailableFeed();
         feedStatus = response.status === 403 ? "You no longer have access to this organization's expenses." : "Could not open the mileage feed. Sign in or reload to try again.";
+        if (response.status === 403) handle.props.onAccessLost();
         handle.update(); return;
       }
       const context = await response.json() as { access: string };
@@ -117,9 +118,8 @@ export function ExpensePage(handle: Handle) {
   });
 
   return () => (
-    <main className="mx-auto max-w-md space-y-6 px-4 py-8">
-      <h1 className="text-3xl font-semibold">Monkesto Expense</h1>
-      <a href="/organization/" className="text-sm text-indigo-600">Manage organizations</a>
+    <section className="max-w-md space-y-6">
+      <h2 className="text-2xl font-semibold">Mileage</h2>
 
       <form
         action={`/expense/${encodeURIComponent(organizationId)}/mileage`}
@@ -174,6 +174,6 @@ export function ExpensePage(handle: Handle) {
           </ul>
         )}
       </section>
-    </main>
+    </section>
   );
 }

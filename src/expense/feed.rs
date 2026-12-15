@@ -88,7 +88,7 @@ async fn access_context(
             crate::tracing::error!(%error, "failed to check expense access");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
-    role.ok_or(StatusCode::FORBIDDEN)?;
+    super::eligible_membership(org, role).ok_or(StatusCode::FORBIDDEN)?;
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
         axum::Json(AccessContext {
@@ -129,7 +129,7 @@ async fn events(
             crate::tracing::error!(%error, "failed to check expense access");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
-    let role = role.ok_or(StatusCode::FORBIDDEN)?;
+    let role = super::eligible_membership(organization_id, role).ok_or(StatusCode::FORBIDDEN)?;
     let scope_access = access_key(organization_id, user.id, revision);
     let scope = FeedScope::for_member(organization_id, user.id, role);
     // EventSource keeps the original URL and updates this header on reconnect.
@@ -155,7 +155,8 @@ async fn events(
                 async move {
                     let (role, revision) =
                         service.membership_access(organization_id, user.id).await?;
-                    Ok(role.map(|_| access_key(organization_id, user.id, revision)))
+                    Ok(super::eligible_membership(organization_id, role)
+                        .map(|_| access_key(organization_id, user.id, revision)))
                 }
             },
         ),

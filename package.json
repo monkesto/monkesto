@@ -6,7 +6,8 @@
     "build:expense": "npm run generate:expense && npm run generate:organizations && tsc --noEmit && esbuild src/expense/view/client.tsx --bundle --platform=browser --target=es2022 --minify --outfile=target/site/expense/client.js",
     "generate:organizations": "node -e \"require('node:fs').mkdirSync('target/proto', { recursive: true })\" && protoc -I proto --es_out=target/proto --es_opt=target=ts proto/monkesto/authority/authority.proto proto/monkesto/organization/organization.proto",
     "build:organizations": "npm run generate:expense && npm run generate:organizations && tsc --noEmit && esbuild src/organization/view/client.tsx --bundle --platform=browser --target=es2022 --minify --outfile=target/site/organization/client.js",
-    "build": "npm run build:expense && npm run build:organizations"
+    "build": "npm run build:expense && npm run build:organizations",
+    "test:expense": "node --test scripts/expense-discovery.test.mjs"
   },
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0",

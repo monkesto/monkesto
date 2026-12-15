@@ -1,6 +1,8 @@
 // Disintegrate's event macro uses manual swaps.
 #![allow(clippy::manual_swap)]
 
+pub(crate) mod public;
+
 use crate::authn::UserId;
 use crate::authority::Authority;
 use crate::email::Email;

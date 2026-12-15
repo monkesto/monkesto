@@ -175,6 +175,37 @@ impl OrganizationService {
         Ok((current_membership(&states.into_state()), revision))
     }
 
+    /// Lifecycle history and only this user's membership history for application discovery.
+    pub(crate) async fn membership_history(
+        &self,
+        user_id: UserId,
+        after: PgEventId,
+    ) -> Result<Vec<(PgEventId, OrganizationEvent)>, OrganizationError> {
+        use disintegrate::{EventStore, StreamItem};
+        use futures_util::TryStreamExt;
+        // Lifecycle events have no user identifier, so union their query with memberships.
+        let query: disintegrate::StreamQuery<PgEventId, OrganizationEvent> =
+            disintegrate::query!(super::event::OrgEvent)
+                .cast::<OrganizationEvent>()
+                .union(
+                    &disintegrate::query!(MemberEvent; member_id == user_id)
+                        .cast::<OrganizationEvent>(),
+                )
+                .change_origin(after);
+        let mut stream = self.event_store.event_store.stream(&query);
+        let mut history = Vec::new();
+        while let Some(item) = stream
+            .try_next()
+            .await
+            .map_err(|error| OrganizationError::DisintegrateEvent(Box::new(error)))?
+        {
+            if let StreamItem::Event(event) = item {
+                history.push((event.id(), event.into_inner()));
+            }
+        }
+        Ok(history)
+    }
+
     pub async fn accept_invite(
         &self,
         organization_id: OrganizationId,

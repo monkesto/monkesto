@@ -1,8 +1,8 @@
+use super::event::public::message;
 use super::{OrganizationService, access::Access, event::OrganizationEvent};
 use crate::{
     AppState,
     authn::{ADMINS, AuthSession},
-    monkesto::organization::OrganizationEvent as Message,
 };
 use axum::{
     Json,
@@ -158,142 +158,6 @@ fn needs_reset(cursor: PgEventId, head: PgEventId, previous: Option<&str>, curre
     previous.is_some_and(|old| old != current)
         || (cursor > 0 && previous.is_none())
         || cursor > head
-}
-
-fn message(event: OrganizationEvent) -> (&'static str, Message) {
-    use crate::monkesto::organization::organization_event::{self as wire, Change};
-    use OrganizationEvent::*;
-    let organization_id = super::access::organization_id(&event).to_string();
-    let role_name = |role| match role {
-        super::MembershipRole::Member => "member".to_owned(),
-        super::MembershipRole::Admin => "admin".to_owned(),
-    };
-    let (kind, change, authority, timestamp) = match event {
-        Created {
-            name,
-            authority,
-            timestamp,
-            ..
-        } => (
-            "Created",
-            Change::Created(wire::Created {
-                name: name.to_string(),
-            }),
-            authority,
-            timestamp,
-        ),
-        Deleted {
-            authority,
-            timestamp,
-            ..
-        } => (
-            "Deleted",
-            Change::Deleted(wire::Deleted {}),
-            authority,
-            timestamp,
-        ),
-        UserInvitedById {
-            invite_id,
-            invitee_id,
-            role,
-            authority,
-            timestamp,
-            ..
-        } => (
-            "UserInvitedById",
-            Change::UserInvitedById(wire::InvitedById {
-                invite_id: invite_id.to_string(),
-                invitee_id: invitee_id.to_string(),
-                role: role_name(role),
-            }),
-            authority,
-            timestamp,
-        ),
-        UserInvitedByEmail {
-            invite_id,
-            invitee_email,
-            role,
-            authority,
-            timestamp,
-            ..
-        } => (
-            "UserInvitedByEmail",
-            Change::UserInvitedByEmail(wire::InvitedByEmail {
-                invite_id: invite_id.to_string(),
-                invitee_email: invitee_email.to_string(),
-                role: role_name(role),
-            }),
-            authority,
-            timestamp,
-        ),
-        InvitationAccepted {
-            invite_id,
-            authority,
-            timestamp,
-            ..
-        } => (
-            "InvitationAccepted",
-            Change::InvitationAccepted(wire::InvitationEnded {
-                invite_id: invite_id.to_string(),
-            }),
-            authority,
-            timestamp,
-        ),
-        InvitationRevoked {
-            invite_id,
-            authority,
-            timestamp,
-            ..
-        } => (
-            "InvitationRevoked",
-            Change::InvitationRevoked(wire::InvitationEnded {
-                invite_id: invite_id.to_string(),
-            }),
-            authority,
-            timestamp,
-        ),
-        MemberAdded {
-            member_id,
-            role,
-            authority,
-            timestamp,
-            ..
-        } => (
-            "MemberAdded",
-            Change::MemberAdded(wire::MemberAdded {
-                member_id: member_id.to_string(),
-                role: role_name(role),
-                email: String::new(),
-            }),
-            authority,
-            timestamp,
-        ),
-        MemberRemoved {
-            member_id,
-            authority,
-            timestamp,
-            ..
-        } => (
-            "MemberRemoved",
-            Change::MemberRemoved(wire::MemberRemoved {
-                member_id: member_id.to_string(),
-            }),
-            authority,
-            timestamp,
-        ),
-    };
-    (
-        kind,
-        Message {
-            organization_id,
-            authority: Some(authority.into()),
-            timestamp: Some(prost_types::Timestamp {
-                seconds: timestamp.timestamp(),
-                nanos: timestamp.timestamp_subsec_nanos() as i32,
-            }),
-            change: Some(change),
-        },
-    )
 }
 
 #[cfg(test)]

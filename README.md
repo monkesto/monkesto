@@ -176,10 +176,22 @@ Expense mileage APIs are scoped to `/expense/{organization_id}/mileage` and
 organization that has not been deleted. Members see their own mileage;
 organization admins see that organization's mileage. Global-admin status alone
 provides no Expense access. The existing page can be opened directly at
-`/expense/{organization_id}/`; organization selection remains follow-up work.
+`/expense/{organization_id}/`. The picker at `/expense/` lists current memberships
+from the Expense-owned `/expense/organizations/events` discovery feed. It uses
+organization event IDs, independently of the mileage feed's Expense event IDs.
+`/expense/organizations/access` supplies its access revision and selected-organization
+eligibility. Discovery never grants global admins access without membership and
+never includes invitations or other users' memberships. Switching organizations
+closes the mileage view; lost access clears it and returns to the picker.
+All organizations currently have Expense enabled. Eligibility is centralized in
+Expense for future availability rules; introducing those rules must also include
+their durable revision in the access keys to invalidate offline clients.
+
 `GET /expense/{organization_id}/access` supplies the access revision for the
 `access` query parameter on the feed. The server checks organization lifecycle and
 this user's membership before each batch of up to 64 mileage events, polling once
 per second when caught up. Relevant access changes reset and close the stream;
 clients clear mileage and fetch a new revision before replaying from zero. Resumed
 cursors without a revision also reset. Session logout handling remains enabled.
+
+Run `npm run test:expense` for the Expense discovery reducer tests.

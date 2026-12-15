@@ -40,7 +40,7 @@ use tokio::sync::watch;
 
 mod access;
 mod commands;
-mod event;
+pub(crate) mod event;
 mod feed;
 pub mod invitation;
 mod member;
