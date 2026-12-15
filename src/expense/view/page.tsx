@@ -6,8 +6,10 @@ import { MileageRecordedSchema, type MileageRecorded } from "../../../target/pro
 const recordedAt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export function ExpensePage(handle: Handle) {
+  const organizationId = location.pathname.split("/")[2] || "";
   const mileageHistory = new Map<string, MileageRecorded>();
-  let feed: EventSource;
+  let feed: EventSource | undefined;
+  let connection = 0;
   let availability: "connecting" | "open" | "unavailable" = "connecting";
   let feedStatus = "Connecting to the mileage feed…";
   let recordStatus = "";
@@ -20,45 +22,60 @@ export function ExpensePage(handle: Handle) {
     handle.update();
   }
 
+  async function connect() {
+    const current = ++connection;
+    feed?.close(); mileageHistory.clear(); recordStatus = "";
+    availability = "connecting"; feedStatus = "Loading mileage…"; handle.update();
+    if (!organizationId) {
+      availability = "unavailable"; feedStatus = "Open Expense for an organization to record mileage."; handle.update(); return;
+    }
+    try {
+      const response = await fetch(`/expense/${encodeURIComponent(organizationId)}/access`, { cache: "no-store", signal: handle.signal });
+      if (current !== connection || handle.signal.aborted) return;
+      if (!response.ok) {
+        showUnavailableFeed();
+        feedStatus = response.status === 403 ? "You no longer have access to this organization's expenses." : "Could not open the mileage feed. Sign in or reload to try again.";
+        handle.update(); return;
+      }
+      const context = await response.json() as { access: string };
+      if (current !== connection || handle.signal.aborted) return;
+      const source = new EventSource(`/expense/${encodeURIComponent(organizationId)}/events?access=${encodeURIComponent(context.access)}`);
+      feed = source;
+      source.addEventListener("open", () => {
+        if (current !== connection) return;
+        availability = "open"; feedStatus = ""; handle.update();
+      });
+      source.addEventListener("MileageRecorded", raw => {
+        if (current !== connection) return;
+        try {
+          const mileage = fromJsonString(MileageRecordedSchema, (raw as MessageEvent<string>).data, { ignoreUnknownFields: true });
+          mileageHistory.set(mileage.id, mileage); feedStatus = "";
+        } catch { feedStatus = "Could not read a mileage update."; }
+        handle.update();
+      });
+      source.addEventListener("reset", () => {
+        if (current !== connection) return;
+        source.close(); void connect();
+      });
+      source.addEventListener("session-ended", () => {
+        if (current !== connection) return;
+        source.close(); connection++; mileageHistory.clear(); recordStatus = "";
+        availability = "unavailable"; feedStatus = "Your session ended. Sign in to continue."; handle.update();
+      });
+      source.addEventListener("error", () => {
+        if (current !== connection) return;
+        if (source.readyState === EventSource.CLOSED) showUnavailableFeed();
+        else { feedStatus = "Reconnecting to the mileage feed…"; handle.update(); }
+      });
+    } catch {
+      if (current === connection && !handle.signal.aborted) showUnavailableFeed();
+    }
+  }
+
   handle.queueTask(() => {
     if (handle.signal.aborted) return;
-
-    feed = new EventSource("/expense/events");
-    handle.signal.addEventListener("abort", () => feed.close(), { once: true });
-
-    feed.addEventListener("open", () => {
-      availability = "open";
-      feedStatus = "";
-      handle.update();
-    });
-
-    feed.addEventListener("MileageRecorded", (event) => {
-      try {
-        const mileage = fromJsonString(MileageRecordedSchema, (event as MessageEvent<string>).data, {
-          ignoreUnknownFields: true,
-        });
-        mileageHistory.set(mileage.id, mileage);
-        feedStatus = "";
-      } catch {
-        feedStatus = "Could not read a mileage update.";
-      }
-      handle.update();
-    });
-
-    feed.addEventListener("session-ended", () => {
-      feed.close(); mileageHistory.clear(); recordStatus = "";
-      availability = "unavailable"; feedStatus = "Your session ended. Sign in to continue.";
-      handle.update();
-    });
-
-    feed.addEventListener("error", () => {
-      if (feed.readyState === EventSource.CLOSED) {
-        showUnavailableFeed();
-      } else {
-        feedStatus = "Reconnecting to the mileage feed…";
-        handle.update();
-      }
-    });
+    void connect();
+    handle.signal.addEventListener("abort", () => { connection++; feed?.close(); }, { once: true });
   });
 
   const recordMileage = on<HTMLFormElement, "submit">("submit", async (event) => {
@@ -86,7 +103,7 @@ export function ExpensePage(handle: Handle) {
       } else if (response.status === 400) {
         recordStatus = "Enter a positive decimal distance.";
       } else if (response.status === 401) {
-        feed.close();
+        feed?.close();
         showUnavailableFeed();
       } else {
         recordStatus = "Could not record mileage.";
@@ -105,7 +122,7 @@ export function ExpensePage(handle: Handle) {
       <a href="/organization/" className="text-sm text-indigo-600">Manage organizations</a>
 
       <form
-        action="/expense/mileage"
+        action={`/expense/${encodeURIComponent(organizationId)}/mileage`}
         method="post"
         className="space-y-3"
         hidden={availability !== "open"}
@@ -135,7 +152,7 @@ export function ExpensePage(handle: Handle) {
       <section aria-labelledby="mileage-history-heading" className="space-y-2">
         <h2 id="mileage-history-heading" className="text-lg font-semibold">Mileage history</h2>
         <p role="status">{feedStatus}</p>
-        {availability === "unavailable" && (
+        {availability === "unavailable" && organizationId && (
           <a href="/signin?next=%2Fexpense%2F" className="underline">Sign in to Monkesto</a>
         )}
         {availability === "open" && mileageHistory.size === 0 && <p>No mileage recorded yet.</p>}

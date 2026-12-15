@@ -170,3 +170,16 @@ Both organization and Expense feeds recheck the persisted session before deliver
 messages and once per second while idle. Logout, expiry, or replacement of that
 session sends `session-ended` and closes the connection. Clients clear their data
 and show sign-in without reconnecting. Other login sessions are unaffected.
+
+Expense mileage APIs are scoped to `/expense/{organization_id}/mileage` and
+`/expense/{organization_id}/events`. Both require a current membership in an
+organization that has not been deleted. Members see their own mileage;
+organization admins see that organization's mileage. Global-admin status alone
+provides no Expense access. The existing page can be opened directly at
+`/expense/{organization_id}/`; organization selection remains follow-up work.
+`GET /expense/{organization_id}/access` supplies the access revision for the
+`access` query parameter on the feed. The server checks organization lifecycle and
+this user's membership before each batch of up to 64 mileage events, polling once
+per second when caught up. Relevant access changes reset and close the stream;
+clients clear mileage and fetch a new revision before replaying from zero. Resumed
+cursors without a revision also reset. Session logout handling remains enabled.

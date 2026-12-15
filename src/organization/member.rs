@@ -129,7 +129,52 @@ impl Decision for AddMember {
     }
 }
 
+fn current_membership(
+    (organization, member): &(OrganizationState, MemberState),
+) -> Option<super::MembershipRole> {
+    organization.status.valid().then_some(member.role).flatten()
+}
+
 impl OrganizationService {
+    /// Returns the current membership only when the organization exists and is not deleted.
+    /// Reads committed events directly, independently of asynchronous projections.
+    pub async fn membership(
+        &self,
+        organization_id: OrganizationId,
+        user_id: UserId,
+    ) -> Result<Option<super::MembershipRole>, OrganizationError> {
+        Ok(self.membership_access(organization_id, user_id).await?.0)
+    }
+
+    /// The revision covers organization lifecycle and this user's membership events.
+    pub(crate) async fn membership_access(
+        &self,
+        organization_id: OrganizationId,
+        user_id: UserId,
+    ) -> Result<(Option<super::MembershipRole>, PgEventId), OrganizationError> {
+        use disintegrate::{EventStore, IntoState, MultiState, StatePart, StreamItem};
+        use futures_util::TryStreamExt;
+        let mut states = (
+            StatePart::<PgEventId, _>::new(0, OrganizationState::new(organization_id)),
+            StatePart::<PgEventId, _>::new(0, MemberState::new(organization_id, user_id)),
+        );
+        let query: disintegrate::StreamQuery<PgEventId, OrganizationEvent> = states.query_all();
+        let mut events = self.event_store.event_store.stream(&query);
+        let mut revision = 0;
+        while let Some(item) = events
+            .try_next()
+            .await
+            .map_err(|error| OrganizationError::DisintegrateEvent(Box::new(error)))?
+        {
+            if let StreamItem::Event(event) = item {
+                revision = event.id();
+                states.mutate_all(event);
+            }
+        }
+        // The store's End marker is a global watermark, not an access revision.
+        Ok((current_membership(&states.into_state()), revision))
+    }
+
     pub async fn accept_invite(
         &self,
         organization_id: OrganizationId,
@@ -207,5 +252,156 @@ mod tests {
             decision.process(&state),
             Err(OrganizationError::ExistingMemberInvited(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod membership_tests {
+    use super::*;
+    use crate::{name::Name, organization::MembershipRole};
+    use disintegrate::{IntoState, MultiState, PersistedEvent, StatePart};
+
+    struct Fixture {
+        org: OrganizationId,
+        user: UserId,
+        authority: Authority,
+        time: Timestamp,
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let user = UserId::new();
+            Self {
+                org: OrganizationId::new(),
+                user,
+                authority: Authority::Direct(Actor::User(user)),
+                time: Timestamp("2026-12-15T12:00:00Z".parse().unwrap()),
+            }
+        }
+        fn created(&self) -> OrganizationEvent {
+            OrganizationEvent::Created {
+                organization_id: self.org,
+                name: Name::try_new("Example".to_owned()).unwrap(),
+                authority: self.authority,
+                timestamp: self.time,
+            }
+        }
+        fn added(&self, role: MembershipRole) -> OrganizationEvent {
+            OrganizationEvent::MemberAdded {
+                organization_id: self.org,
+                member_id: self.user,
+                role,
+                authority: self.authority,
+                timestamp: self.time,
+            }
+        }
+        fn removed(&self) -> OrganizationEvent {
+            OrganizationEvent::MemberRemoved {
+                organization_id: self.org,
+                member_id: self.user,
+                authority: self.authority,
+                timestamp: self.time,
+            }
+        }
+        fn deleted(&self) -> OrganizationEvent {
+            OrganizationEvent::Deleted {
+                organization_id: self.org,
+                authority: self.authority,
+                timestamp: self.time,
+            }
+        }
+        fn replay(&self, events: Vec<OrganizationEvent>) -> Option<MembershipRole> {
+            // Use the same filtered state parts as EventSourcedStateStore::load.
+            let mut states = (
+                StatePart::<PgEventId, _>::new(0, OrganizationState::new(self.org)),
+                StatePart::<PgEventId, _>::new(0, MemberState::new(self.org, self.user)),
+            );
+            for (id, event) in (1..).zip(events) {
+                states.mutate_all(PersistedEvent::new(id, event));
+            }
+            current_membership(&states.into_state())
+        }
+    }
+
+    #[test]
+    fn returns_member_and_admin_roles() {
+        let f = Fixture::new();
+        for role in [MembershipRole::Member, MembershipRole::Admin] {
+            assert_eq!(f.replay(vec![f.created(), f.added(role)]), Some(role));
+        }
+    }
+
+    #[test]
+    fn nonexistent_organization_or_nonmember_has_no_membership() {
+        let f = Fixture::new();
+        assert_eq!(f.replay(vec![]), None);
+        assert_eq!(f.replay(vec![f.created()]), None);
+        // A membership alone cannot establish that the organization exists.
+        assert_eq!(f.replay(vec![f.added(MembershipRole::Admin)]), None);
+    }
+
+    #[test]
+    fn removed_member_has_no_membership_until_added_again() {
+        let f = Fixture::new();
+        assert_eq!(
+            f.replay(vec![
+                f.created(),
+                f.added(MembershipRole::Admin),
+                f.removed()
+            ]),
+            None
+        );
+        assert_eq!(
+            f.replay(vec![
+                f.created(),
+                f.added(MembershipRole::Admin),
+                f.removed(),
+                f.added(MembershipRole::Member)
+            ]),
+            Some(MembershipRole::Member)
+        );
+    }
+
+    #[test]
+    fn deleted_organization_has_no_membership() {
+        let f = Fixture::new();
+        assert_eq!(
+            f.replay(vec![
+                f.created(),
+                f.added(MembershipRole::Admin),
+                f.deleted()
+            ]),
+            None
+        );
+    }
+
+    #[test]
+    fn other_users_and_organizations_do_not_grant_access() {
+        let f = Fixture::new();
+        let other_user = Fixture {
+            org: f.org,
+            ..Fixture::new()
+        };
+        let other_org = Fixture {
+            user: f.user,
+            ..Fixture::new()
+        };
+        assert_eq!(
+            f.replay(vec![
+                f.created(),
+                other_user.added(MembershipRole::Admin),
+                other_org.created(),
+                other_org.added(MembershipRole::Admin)
+            ]),
+            None
+        );
+        assert_eq!(
+            f.replay(vec![
+                f.created(),
+                f.added(MembershipRole::Member),
+                other_user.removed(),
+                other_org.deleted()
+            ]),
+            Some(MembershipRole::Member)
+        );
     }
 }

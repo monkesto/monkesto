@@ -5,7 +5,8 @@ use crate::authority::{Actor, Authority};
 use crate::event_id::GetEventId;
 use crate::id::Ident;
 use crate::time::{DefaultTimeProvider, TimeProvider};
-use axum::extract::{State, rejection::FormRejection};
+use crate::{AppState, organization::OrganizationId};
+use axum::extract::{Path, State, rejection::FormRejection};
 use axum::http::StatusCode;
 use axum::{Form, Json};
 use disintegrate::{EventStore, query};
@@ -25,6 +26,7 @@ enum RecordMileageError {
 
 async fn record_mileage(
     store: &ExpenseEventStore,
+    organization_id: OrganizationId,
     user_id: UserId,
     mileage_id: Ident,
     distance_miles: &str,
@@ -36,8 +38,10 @@ async fn record_mileage(
     }
 
     let mileage_id = mileage_id.to_string();
-    let mileage = query!(ExpenseEvent; mileage_id == &mileage_id);
+    let mileage =
+        query!(ExpenseEvent; organization_id == organization_id, mileage_id == &mileage_id);
     let event = ExpenseEvent::MileageRecorded {
+        organization_id,
         owner_id: user_id,
         mileage_id,
         authority: Authority::Direct(Actor::User(user_id)),
@@ -76,24 +80,35 @@ pub(super) struct RecordMileageReceipt {
 
 pub(super) async fn record_mileage_post(
     session: AuthSession,
-    State(store): State<ExpenseEventStore>,
+    State(state): State<AppState>,
+    Path(organization_id): Path<String>,
     form: Result<Form<RecordMileageForm>, FormRejection>,
 ) -> Result<(StatusCode, Json<RecordMileageReceipt>), StatusCode> {
     let user = session.user.ok_or(StatusCode::UNAUTHORIZED)?;
+    let organization_id: OrganizationId = organization_id
+        .parse()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    super::require_membership(&state, organization_id, user.id).await?;
     let Form(form) = form.map_err(|rejection| match rejection.status() {
         StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
         status => status,
     })?;
-    let event_id = record_mileage(&store, user.id, Ident::new16(), &form.distance_miles)
-        .await
-        .map_err(|error| match error {
-            RecordMileageError::InvalidDistance => StatusCode::BAD_REQUEST,
-            RecordMileageError::Conflict => StatusCode::CONFLICT,
-            RecordMileageError::Store(error) => {
-                crate::tracing::error!(%error, "failed to append mileage event");
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
-        })?;
+    let event_id = record_mileage(
+        &state.expense_store,
+        organization_id,
+        user.id,
+        Ident::new16(),
+        &form.distance_miles,
+    )
+    .await
+    .map_err(|error| match error {
+        RecordMileageError::InvalidDistance => StatusCode::BAD_REQUEST,
+        RecordMileageError::Conflict => StatusCode::CONFLICT,
+        RecordMileageError::Store(error) => {
+            crate::tracing::error!(%error, "failed to append mileage event");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    })?;
 
     Ok((
         StatusCode::CREATED,
@@ -115,26 +130,20 @@ mod tests {
         database: PgPool,
     ) -> Result<(), axum::BoxError> {
         let store = store::open(&database).await?;
+        let organization_id = OrganizationId::new();
         let first_user = UserId::new();
         let second_user = UserId::new();
         let existing_id = Ident::new16();
-        record_mileage(&store, first_user, existing_id, "12.5").await?;
-        drop(store);
-
-        // Simulate a database created before mileage IDs were indexed.
-        sqlx::query!("ALTER TABLE expense.event DROP COLUMN mileage_id")
-            .execute(&database)
-            .await?;
-        let store = store::open(&database).await?;
+        record_mileage(&store, organization_id, first_user, existing_id, "12.5").await?;
         assert!(matches!(
-            record_mileage(&store, second_user, existing_id, "7").await,
+            record_mileage(&store, organization_id, second_user, existing_id, "7").await,
             Err(RecordMileageError::Conflict)
         ));
 
         let shared_id = Ident::new16();
         let results = tokio::join!(
-            record_mileage(&store, first_user, shared_id, "8"),
-            record_mileage(&store, second_user, shared_id, "9"),
+            record_mileage(&store, organization_id, first_user, shared_id, "8"),
+            record_mileage(&store, organization_id, second_user, shared_id, "9"),
         );
         assert!(
             matches!(
@@ -144,10 +153,12 @@ mod tests {
             ),
             "expected one committed event and one conflict, got {results:?}"
         );
+        // Mileage IDs are unique within an organization, not across tenants.
+        record_mileage(&store, OrganizationId::new(), first_user, existing_id, "3").await?;
         let count = sqlx::query_scalar!(r#"SELECT count(*) AS "count!" FROM expense.event"#)
             .fetch_one(&database)
             .await?;
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
         Ok(())
     }
 }

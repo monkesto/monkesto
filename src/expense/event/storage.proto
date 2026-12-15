@@ -14,6 +14,7 @@ message StoredMileageRecorded {
   reserved 2;
   reserved "command_id";
 
+  required string organization_id = 6;
   required string owner_id = 1;
   required Payload payload = 3;
   required .monkesto.authority.Authority authority = 4;

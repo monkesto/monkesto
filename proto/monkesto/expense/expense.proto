@@ -10,4 +10,6 @@ message MileageRecorded {
   .monkesto.authority.Authority authority = 2;
   string id = 3;
   string distance_miles = 4;
+  string organization_id = 5;
+  string owner_id = 6;
 }
