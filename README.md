@@ -5,6 +5,11 @@ It is updated with every commit to the main branch. Any user/journal data may be
 
 [monkesto.com]: https://monkesto.com
 
+## Design notes
+
+- [Expense discovery](src/expense.md)
+- [File design](src/file.md)
+
 # Or build from source:
 
 ## Clone the repo:

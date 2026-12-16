@@ -1,4 +1,4 @@
-use super::{event::ExpenseEvent, store::ExpenseEventStore};
+use super::{event::ExpenseEvent, store::OrganizationExpenseStore};
 use crate::AppState;
 use crate::authn::{AuthSession, UserId};
 use crate::monkesto::expense::MileageRecorded;
@@ -8,7 +8,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::{BoxError, Router, routing::get};
-use disintegrate::{EventStore, StreamItem, query};
+use disintegrate::StreamItem;
 use disintegrate_postgres::PgEventId;
 use futures_util::{Stream, StreamExt, TryStreamExt};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
@@ -33,25 +33,10 @@ struct FeedQuery {
     access: Option<String>,
 }
 
-enum FeedScope {
-    All(OrganizationId),
-    Owner(OrganizationId, UserId),
-}
-
-impl FeedScope {
-    fn for_member(organization_id: OrganizationId, user_id: UserId, role: MembershipRole) -> Self {
-        match role {
-            MembershipRole::Admin => Self::All(organization_id),
-            MembershipRole::Member => Self::Owner(organization_id, user_id),
-        }
-    }
-    fn query(&self) -> disintegrate::StreamQuery<PgEventId, ExpenseEvent> {
-        match *self {
-            Self::All(org) => query!(ExpenseEvent; organization_id == org),
-            Self::Owner(org, owner) => {
-                query!(ExpenseEvent; organization_id == org, owner_id == owner)
-            }
-        }
+fn mileage_owner(role: MembershipRole, user_id: UserId) -> Option<UserId> {
+    match role {
+        MembershipRole::Admin => None,
+        MembershipRole::Member => Some(user_id),
     }
 }
 
@@ -131,7 +116,7 @@ async fn events(
         })?;
     let role = super::eligible_membership(organization_id, role).ok_or(StatusCode::FORBIDDEN)?;
     let scope_access = access_key(organization_id, user.id, revision);
-    let scope = FeedScope::for_member(organization_id, user.id, role);
+    let owner = mileage_owner(role, user.id);
     // EventSource keeps the original URL and updates this header on reconnect.
     let cursor = match headers.get("last-event-id") {
         Some(value) => value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?,
@@ -145,9 +130,9 @@ async fn events(
 
     let stream = crate::authn::stream::guard_stream(
         stream_events(
-            state.expense_store,
+            state.expense_store.for_organization(organization_id),
             cursor,
-            scope,
+            owner,
             access,
             scope_access,
             move || {
@@ -170,9 +155,9 @@ async fn events(
 }
 
 fn stream_events<F, Fut>(
-    store: ExpenseEventStore,
+    store: OrganizationExpenseStore,
     mut cursor: PgEventId,
-    scope: FeedScope,
+    owner: Option<UserId>,
     mut expected_access: Option<String>,
     scope_access: String,
     mut check_access: F,
@@ -192,8 +177,8 @@ where
             }
             expected_access = current_access;
             let mut batch_size = 0;
-            let query = scope.query().change_origin(cursor);
-            let mut events = store.stream(&query);
+            let events = store.mileage_events(owner, cursor);
+            futures_util::pin_mut!(events);
             while let Some(item) = events.try_next().await? {
                 if let StreamItem::End(head) = item && cursor > head {
                     yield Event::default().event("reset").data("{}"); break 'poll;
@@ -234,7 +219,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authority::{Actor, Authority};
     use crate::expense::store;
     use crate::time::Timestamp;
     use axum::body::BodyDataStream;
@@ -251,43 +235,26 @@ mod tests {
         let owner_id: UserId = "zk8m3p5q7r2n4v6x".parse()?;
         let other_owner: UserId = "yj7l2o4p6q8s0u1w".parse()?;
         let timestamp = Timestamp("2026-11-29T12:00:00.125Z".parse()?);
-        let mileage = |owner_id, mileage_id: &str| ExpenseEvent::MileageRecorded {
-            organization_id,
-            owner_id,
-            mileage_id: mileage_id.to_owned(),
-            authority: Authority::Direct(Actor::User(owner_id)),
-            timestamp,
-            distance_miles: "12.5".to_owned(),
-        };
-        let foreign = ExpenseEvent::MileageRecorded {
-            organization_id: OrganizationId::new(),
-            owner_id,
-            mileage_id: "foreign".to_owned(),
-            authority: Authority::Direct(Actor::User(owner_id)),
-            timestamp,
-            distance_miles: "99".to_owned(),
-        };
-        let history = store
-            .append_without_validation(vec![
-                mileage(owner_id, "m0"),
-                mileage(other_owner, "m3"),
-                mileage(owner_id, "m1"),
-                foreign,
-            ])
+        let scoped = store.for_organization(organization_id);
+        let first = scoped
+            .record_mileage(owner_id, "m0".into(), "12.5", timestamp)
             .await?;
-        let first = history[0].id();
-        let second = history[1].id();
-        let third = history[2].id();
+        let second = scoped
+            .record_mileage(other_owner, "m3".into(), "12.5", timestamp)
+            .await?;
+        let third = scoped
+            .record_mileage(owner_id, "m1".into(), "12.5", timestamp)
+            .await?;
+        store
+            .for_organization(OrganizationId::new())
+            .record_mileage(owner_id, "foreign".into(), "99", timestamp)
+            .await?;
 
-        let [mut admin, mut owner] = [
-            FeedScope::All(organization_id),
-            FeedScope::Owner(organization_id, owner_id),
-        ]
-        .map(|scope| {
+        let [mut admin, mut owner] = [None, Some(owner_id)].map(|viewer| {
             Sse::new(stream_events(
-                store.clone(),
+                scoped.clone(),
                 first,
-                scope,
+                viewer,
                 Some("test".to_owned()),
                 "test".to_owned(),
                 || std::future::ready(Ok(Some("test".to_owned()))),
@@ -306,29 +273,28 @@ mod tests {
         assert_next_mileage_event(&mut admin, third, "m1", owner_id, organization_id).await?;
         assert_next_mileage_event(&mut owner, third, "m1", owner_id, organization_id).await?;
 
-        let live = store
-            .append_without_validation(vec![mileage(other_owner, "m2"), mileage(owner_id, "m4")])
+        let first_live = scoped
+            .record_mileage(other_owner, "m2".into(), "12.5", timestamp)
             .await?;
-        assert_next_mileage_event(&mut admin, live[0].id(), "m2", other_owner, organization_id)
+        let second_live = scoped
+            .record_mileage(owner_id, "m4".into(), "12.5", timestamp)
             .await?;
-        assert_next_mileage_event(&mut admin, live[1].id(), "m4", owner_id, organization_id)
+        assert_next_mileage_event(&mut admin, first_live, "m2", other_owner, organization_id)
             .await?;
-        assert_next_mileage_event(&mut owner, live[1].id(), "m4", owner_id, organization_id)
-            .await?;
+        assert_next_mileage_event(&mut admin, second_live, "m4", owner_id, organization_id).await?;
+        assert_next_mileage_event(&mut owner, second_live, "m4", owner_id, organization_id).await?;
         // A replay backlog cannot postpone authorization checks beyond one batch.
-        store
-            .append_without_validation(
-                (0..70)
-                    .map(|n| mileage(owner_id, &format!("bulk{n}")))
-                    .collect(),
-            )
-            .await?;
+        for n in 0..70 {
+            scoped
+                .record_mileage(owner_id, format!("bulk{n}"), "12.5", timestamp)
+                .await?;
+        }
         let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = checks.clone();
         let replay = stream_events(
-            store.clone(),
+            scoped.clone(),
             0,
-            FeedScope::All(organization_id),
+            None,
             Some("before".to_owned()),
             "before".to_owned(),
             move || {
@@ -353,9 +319,9 @@ mod tests {
         // Offline resumes and a changed scope during connection setup reset before data.
         for (cursor, expected, scope_key) in [(first, "before", "after"), (0, "after", "before")] {
             let replay = stream_events(
-                store.clone(),
+                scoped.clone(),
                 cursor,
-                FeedScope::All(organization_id),
+                None,
                 Some(expected.to_owned()),
                 scope_key.to_owned(),
                 || std::future::ready(Ok(Some("after".to_owned()))),
@@ -373,9 +339,9 @@ mod tests {
         // Access removal is checked even when Expense has no further events.
         let mut checks = 0;
         let idle = stream_events(
-            store.clone(),
+            store.for_organization(OrganizationId::new()),
             0,
-            FeedScope::Owner(OrganizationId::new(), owner_id),
+            Some(owner_id),
             Some("before".to_owned()),
             "before".to_owned(),
             move || {
@@ -452,41 +418,10 @@ mod scope_tests {
         assert_ne!(access_key(org, user, 5), access_key(org, UserId::new(), 5));
     }
 
-    use crate::{
-        authority::{Actor, Authority},
-        time::Timestamp,
-    };
-    use disintegrate::PersistedEvent;
-
     #[test]
-    fn admins_see_only_their_organization_and_members_only_their_own_mileage() {
-        let org = OrganizationId::new();
-        let other_org = OrganizationId::new();
+    fn mileage_owner_depends_on_role() {
         let user = UserId::new();
-        let other_user = UserId::new();
-        let event = |org, owner| {
-            PersistedEvent::new(
-                10,
-                ExpenseEvent::MileageRecorded {
-                    organization_id: org,
-                    owner_id: owner,
-                    mileage_id: "mileage".to_owned(),
-                    authority: Authority::Direct(Actor::User(owner)),
-                    timestamp: Timestamp(chrono::DateTime::UNIX_EPOCH),
-                    distance_miles: "12".to_owned(),
-                },
-            )
-        };
-        let admin = FeedScope::for_member(org, user, MembershipRole::Admin).query();
-        let member = FeedScope::for_member(org, user, MembershipRole::Member).query();
-        assert!(admin.matches(&event(org, user)));
-        assert!(admin.matches(&event(org, other_user)));
-        assert!(!admin.matches(&event(other_org, user)));
-        assert!(!admin.matches(&event(other_org, other_user)));
-        assert!(member.matches(&event(org, user)));
-        assert!(!member.matches(&event(org, other_user)));
-        assert!(!member.matches(&event(other_org, user)));
-        assert!(!member.matches(&event(other_org, other_user)));
-        assert!(!admin.change_origin(10).matches(&event(org, user)));
+        assert_eq!(mileage_owner(MembershipRole::Admin, user), None);
+        assert_eq!(mileage_owner(MembershipRole::Member, user), Some(user));
     }
 }

@@ -118,12 +118,6 @@ impl FromRef<AppState> for AuthzService {
     }
 }
 
-impl FromRef<AppState> for ExpenseEventStore {
-    fn from_ref(state: &AppState) -> Self {
-        state.expense_store.clone()
-    }
-}
-
 type StateType = AppState;
 type BackendType = AuthnService;
 
