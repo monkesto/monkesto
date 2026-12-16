@@ -41,10 +41,7 @@ pub async fn open(database: &PgPool) -> Result<ExpenseEventStore, StoreError> {
 pub struct ExpenseEventStore(RawEventStore);
 
 impl ExpenseEventStore {
-    pub(super) fn for_organization(
-        &self,
-        organization_id: OrganizationId,
-    ) -> OrganizationExpenseStore {
+    pub(super) fn organization(&self, organization_id: OrganizationId) -> OrganizationExpenseStore {
         OrganizationExpenseStore {
             store: self.0.clone(),
             organization_id,
@@ -164,7 +161,7 @@ mod tests {
             .append_without_validation(vec![mileage(other_owner, "m2"), expected.clone()])
             .await?;
 
-        let scoped = store.for_organization(organization_id);
+        let scoped = store.organization(organization_id);
         let replay: Vec<_> = scoped
             .mileage_events(Some(owner_id), 0)
             .try_collect()

@@ -21,11 +21,17 @@ The stream supplies the `FileId`, and the persisted event envelope supplies the 
 
 ## First integration
 
-Implement `store_file`, `open_file`, and `release_file` for Expense. The browser sends one native multipart form POST to Expense. Expense validates the request and stores the files near the end of the POST, then records `Submitted` with their IDs. Expense can preserve an optional display filename on the submission. `open_file` returns the verified media type for serving the content.
+File exposes `create_file`, `store_file`, `retain_file`, `open_file`, and `release_file` through an organization-bound handle. The first upload policy accepts PDF, JPEG, and PNG signatures, with a 10 MiB limit per file. `open_file` returns the verified media type for serving the content.
 
-For each document, Expense supplies a `FileId` it can reuse on retry. File writes the object with an atomic create-only operation. If the bytes are already present, File checks them against the retry before completing the upload. A retry with different bytes conflicts. File appends `Uploaded` and the initial `Retained` together. Expense releases references after a confirmed submission failure. If the commit outcome is uncertain, check whether the submission exists before releasing. An interruption can still leave an unused reference.
+The browser sends one native multipart form POST to Expense. After validating the form, Expense can create, store, and retain each document in that request, then record `Submitted` with the file IDs and optional display names. For each document, use a stable file ID and reference so the calls can be retried independently.
 
-Journal's direct-to-storage transfer and a separate retain operation for sharing can use the same file lifecycle when needed.
+Creation reserves the file ID in the organization. Storage requires that reservation and writes the object with an atomic create-only operation. If bytes are already present before `Uploaded` was recorded, File compares them with the retry. Retention commits separately and makes the file available to open. Each reference keeps the file alive independently. After the last reference is released, File deletes the object, and the file ID cannot be used to retain or store it again. Retrying the release can finish a failed deletion.
+
+Expense can release retained documents after a confirmed submission failure. If the commit outcome is uncertain, check whether the submission exists before releasing. An interruption can leave behind a pending upload, an uploaded file without a reference, or a reference for a submission that never committed.
+
+## Future expiry
+
+File should sweep abandoned pending uploads and completed uploads that remain unretained after a retention window. Expiry and retain must be mutually exclusive for a given file. For Expense v1, unretained files can linger until a sweeper exists.
 
 ## Tenant placement
 

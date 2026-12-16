@@ -11,10 +11,12 @@ mod email;
 mod entitlement;
 mod event_id;
 pub mod expense;
+pub mod file;
 mod id;
 mod journal;
 pub mod name;
 mod notfoundpage;
+pub mod object_store;
 pub mod organization;
 pub mod proto;
 mod seed;
@@ -51,6 +53,7 @@ mod monkesto {
 use crate::authn::{AuthnEventStore, AuthnService};
 use crate::authz::{AuthzEventStore, AuthzService, RoleIndex};
 use crate::expense::store::ExpenseEventStore;
+use crate::file::FileService;
 use crate::journal::service::JournalService;
 use crate::organization::{OrganizationEventStore, OrganizationService};
 use axum::Router;
@@ -83,6 +86,7 @@ struct AppState {
     journal_service: JournalService,
     authz_service: AuthzService,
     expense_store: ExpenseEventStore,
+    file_service: FileService,
     organization_service: OrganizationService,
     hmac_key: [u8; 32],
 }
@@ -93,6 +97,7 @@ impl AppState {
         authz_service: AuthzService,
         journal_service: JournalService,
         expense_store: ExpenseEventStore,
+        file_service: FileService,
         organization_service: OrganizationService,
     ) -> Self {
         let encoded_hmac_key = env::var("HMAC_KEY")
@@ -106,6 +111,7 @@ impl AppState {
             journal_service,
             authz_service,
             expense_store,
+            file_service,
             organization_service,
             hmac_key,
         }
@@ -115,6 +121,12 @@ impl AppState {
 impl FromRef<AppState> for AuthzService {
     fn from_ref(state: &AppState) -> Self {
         state.authz_service.clone()
+    }
+}
+
+impl FromRef<AppState> for FileService {
+    fn from_ref(state: &AppState) -> Self {
+        state.file_service.clone()
     }
 }
 
@@ -241,6 +253,8 @@ async fn run() {
 
     let authz_service = AuthzService::new(authz_event_store, role_index);
 
+    let file_service =
+        FileService::new(public_pool.clone(), journal_service.object_store().clone());
     let expense_store = expense::store::open(&public_pool)
         .await
         .expect("failed to create the expense event store");
@@ -274,6 +288,7 @@ async fn run() {
         authz_service,
         journal_service,
         expense_store,
+        file_service,
         organization_service,
     );
 

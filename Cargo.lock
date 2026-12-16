@@ -2730,6 +2730,7 @@ dependencies = [
  "hmac 0.13.0",
  "maud",
  "md5",
+ "mime",
  "phf 0.14.0",
  "postcard",
  "prost",

@@ -37,7 +37,7 @@ pub(super) async fn record_mileage_post(
     })?;
     let event_id = state
         .expense_store
-        .for_organization(organization_id)
+        .organization(organization_id)
         .record_mileage(
             user.id,
             Ident::new16().to_string(),
@@ -75,7 +75,7 @@ mod tests {
     ) -> Result<(), axum::BoxError> {
         let store = store::open(&database).await?;
         let organization_id = OrganizationId::new();
-        let scoped = store.for_organization(organization_id);
+        let scoped = store.organization(organization_id);
         let timestamp = Timestamp(chrono::DateTime::UNIX_EPOCH);
         let first_user = UserId::new();
         let second_user = UserId::new();
@@ -105,7 +105,7 @@ mod tests {
         );
         // Mileage IDs are unique within an organization, not across tenants.
         store
-            .for_organization(OrganizationId::new())
+            .organization(OrganizationId::new())
             .record_mileage(first_user, existing_id.to_string(), "3", timestamp)
             .await?;
         let count = sqlx::query_scalar!(r#"SELECT count(*) AS "count!" FROM expense.event"#)

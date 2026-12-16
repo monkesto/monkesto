@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO file.stream (file_id, organization_id) VALUES ($1, $2)\n             ON CONFLICT (file_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c842e27fcb6790ebd7aa32b5a1425032fc0131dcc31e26894054c27e6c1bdb6a"
+}

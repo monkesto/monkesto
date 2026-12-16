@@ -130,7 +130,7 @@ async fn events(
 
     let stream = crate::authn::stream::guard_stream(
         stream_events(
-            state.expense_store.for_organization(organization_id),
+            state.expense_store.organization(organization_id),
             cursor,
             owner,
             access,
@@ -235,7 +235,7 @@ mod tests {
         let owner_id: UserId = "zk8m3p5q7r2n4v6x".parse()?;
         let other_owner: UserId = "yj7l2o4p6q8s0u1w".parse()?;
         let timestamp = Timestamp("2026-11-29T12:00:00.125Z".parse()?);
-        let scoped = store.for_organization(organization_id);
+        let scoped = store.organization(organization_id);
         let first = scoped
             .record_mileage(owner_id, "m0".into(), "12.5", timestamp)
             .await?;
@@ -246,7 +246,7 @@ mod tests {
             .record_mileage(owner_id, "m1".into(), "12.5", timestamp)
             .await?;
         store
-            .for_organization(OrganizationId::new())
+            .organization(OrganizationId::new())
             .record_mileage(owner_id, "foreign".into(), "99", timestamp)
             .await?;
 
@@ -339,7 +339,7 @@ mod tests {
         // Access removal is checked even when Expense has no further events.
         let mut checks = 0;
         let idle = stream_events(
-            store.for_organization(OrganizationId::new()),
+            store.organization(OrganizationId::new()),
             0,
             Some(owner_id),
             Some("before".to_owned()),
