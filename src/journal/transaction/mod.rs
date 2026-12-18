@@ -2,7 +2,6 @@ pub mod commands;
 pub mod entry;
 pub mod memo;
 pub mod views;
-
 use crate::id::Ident;
 use axum::Router;
 use axum::routing::{get, post};
@@ -150,6 +149,7 @@ impl JournalService {
         let mut account_ids = Vec::new();
         let mut activity_ids = Vec::new();
         let mut fund_ids = Vec::new();
+        let mut party_ids = Vec::new();
         let mut account_and_external_balance = 0_i128;
         let mut internal_transfer_balance = 0_i128;
 
@@ -167,7 +167,7 @@ impl JournalService {
             };
             match entry.entry_kind {
                 EntryKind::Account { account_id } => {
-                    account_ids.push(*account_id);
+                    account_ids.push(account_id);
                     account_and_external_balance += change;
                 }
                 EntryKind::Activity {
@@ -175,12 +175,16 @@ impl JournalService {
                     fund_id,
                     scope,
                 } => {
-                    activity_ids.push(*activity_id);
-                    fund_ids.push(*fund_id);
+                    activity_ids.push(activity_id);
+                    fund_ids.push(fund_id);
                     match scope {
                         ActivityScope::Internal => internal_transfer_balance += change,
                         ActivityScope::External => account_and_external_balance += change,
                     }
+                }
+                EntryKind::Party { party_id } => {
+                    party_ids.push(party_id);
+                    account_and_external_balance += change;
                 }
             }
         }
@@ -196,6 +200,8 @@ impl JournalService {
             .await?;
 
         assert_multiple_streams_exist(&mut tx, journal_id, &fund_ids, StreamType::Fund).await?;
+
+        assert_multiple_streams_exist(&mut tx, journal_id, &party_ids, StreamType::Party).await?;
 
         let event_id = append_creation_event_in_tx(
             &mut tx,

@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package proto.journal.return.return;
+
+import "journal/line/line.proto";
+
+message ProtoReturnSource {
+  int64 source = 1;
+  repeated line.line.ProtoLine lines = 2;
+}

@@ -5,7 +5,6 @@ use crate::id::ident_error::IdentError;
 use crate::journal::account::AccountTypeFromIntError;
 use crate::journal::activity::kind::ActivityKindFromIntError;
 use crate::journal::activity::scope::ActivityScopeFromIntError;
-use crate::journal::donation::CheckNumFromStrError;
 use crate::journal::transaction::FinancialPeriodFromIntError;
 use crate::journal::transaction::entry::EntrySideFromIntError;
 use crate::journal::transaction::memo::MemoError;
@@ -25,6 +24,39 @@ pub mod journal {
         }
     }
 
+    pub mod instrument {
+        pub mod instrument {
+            include!(concat!(
+                env!("OUT_DIR"),
+                "/proto.journal.instrument.instrument.rs"
+            ));
+        }
+    }
+
+    pub mod line {
+        pub mod line {
+            include!(concat!(env!("OUT_DIR"), "/proto.journal.line.line.rs"));
+        }
+    }
+
+    pub mod deposit {
+        pub mod deposit {
+            include!(concat!(
+                env!("OUT_DIR"),
+                "/proto.journal.deposit.deposit.rs"
+            ));
+        }
+    }
+
+    pub mod r#return {
+        pub mod r#return {
+            include!(concat!(
+                env!("OUT_DIR"),
+                "/proto.journal.r#return.r#return.rs"
+            ));
+        }
+    }
+
     pub mod transaction {
         pub mod memo {
             pub mod memo {
@@ -40,17 +72,6 @@ pub mod journal {
                 include!(concat!(
                     env!("OUT_DIR"),
                     "/proto.journal.transaction.entry.entry.rs"
-                ));
-            }
-        }
-    }
-
-    pub mod donation {
-        pub mod donation_entry {
-            pub mod donation_entry {
-                include!(concat!(
-                    env!("OUT_DIR"),
-                    "/proto.journal.donation.donation_entry.donation_entry.rs"
                 ));
             }
         }
@@ -121,6 +142,4 @@ pub enum DecodeError {
     ActivityScopeFromInt(#[from] ActivityScopeFromIntError),
     #[error("invalid prost message: {0}")]
     InvalidMessage(#[from] prost::DecodeError),
-    #[error(transparent)]
-    CheckNum(#[from] CheckNumFromStrError),
 }

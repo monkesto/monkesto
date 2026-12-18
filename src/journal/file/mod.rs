@@ -164,7 +164,7 @@ impl JournalService {
             .await?;
 
         let stream_handle =
-            get_stream_handle(&mut tx, journal_id, *file_id, StreamType::File).await?;
+            get_stream_handle(&mut tx, journal_id, file_id, StreamType::File).await?;
 
         let event_id = append_modification_event_in_tx(
             &mut tx,

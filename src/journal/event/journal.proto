@@ -5,7 +5,10 @@ package proto.journal.event.journal;
 import "id/ident.proto";
 import "journal/transaction/entry/entry.proto";
 import "journal/transaction/memo/memo.proto";
-import "journal/donation/donation_entry/donation_entry.proto";
+import "journal/deposit/deposit.proto";
+import "journal/instrument/instrument.proto";
+import "journal/line/line.proto";
+import "journal/return/return.proto";
 
 message ProtoJournalDomainEvent {
   message ProtoJournalCreated {
@@ -61,6 +64,12 @@ message ProtoJournalDomainEvent {
     transaction.entry.entry.ProtoTransactionEntries entries = 5;
   }
 
+  message ProtoTransactionEntriesModified {
+    id.ident.ProtoIdent transaction_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+    transaction.entry.entry.ProtoTransactionEntries entries = 3;
+  }
+
   message ProtoFileUploaded {
     id.ident.ProtoIdent file_id = 1;
     id.ident.ProtoIdent journal_id = 2;
@@ -86,19 +95,103 @@ message ProtoJournalDomainEvent {
     string fund_name = 3;
   }
 
-  message ProtoDonorCreated {
-    id.ident.ProtoIdent donor_id = 1;
+  message ProtoPartyCreated {
+    id.ident.ProtoIdent party_id = 1;
     id.ident.ProtoIdent journal_id = 2;
     string name = 3;
   }
 
-  message ProtoDonationCreated {
-    id.ident.ProtoIdent donation_id = 1;
+  message ProtoPartyRenamed {
+    id.ident.ProtoIdent party_id = 1;
     id.ident.ProtoIdent journal_id = 2;
-    id.ident.ProtoIdent deposit_account_id = 3;
-    donation.donation_entry.donation_entry.ProtoDonationEntries entries = 4;
-    uint64 donation_total = 5;
+    string name = 3;
   }
+
+  message ProtoDepositCreated {
+    id.ident.ProtoIdent deposit_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+  }
+
+  message ProtoDepositInstrumentsAdded {
+    id.ident.ProtoIdent deposit_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+    repeated instrument.instrument.ProtoInstrument instruments = 3;
+  }
+
+  message ProtoDepositSourcesAdded {
+    id.ident.ProtoIdent deposit_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+    repeated deposit.deposit.ProtoSource sources = 3;
+  }
+
+  message ProtoDepositInstrumentsModified {
+    id.ident.ProtoIdent deposit_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+    repeated instrument.instrument.ProtoInstrument instruments = 3;
+  }
+
+  message ProtoDepositSourcesModified {
+    id.ident.ProtoIdent deposit_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+    repeated deposit.deposit.ProtoSource sources = 3;
+  }
+
+  message ProtoDepositInstrumentsRemoved {
+    id.ident.ProtoIdent deposit_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+    repeated int64 instruments = 3;
+  }
+
+  message ProtoDepositSourcesRemoved {
+    id.ident.ProtoIdent deposit_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+    repeated int64 sources = 3;
+  }
+
+  message ProtoDepositSubmitted {
+    id.ident.ProtoIdent deposit_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+    id.ident.ProtoIdent transaction_id = 3;
+    int64 transaction_version = 4;
+    id.ident.ProtoIdent account_id = 5;
+    // epoch days
+    int32 date = 6;
+  }
+
+  message ProtoPaymentCreated {
+    id.ident.ProtoIdent payment_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+    // epoch days
+    int32 date = 3;
+    id.ident.ProtoIdent account_id = 4;
+    id.ident.ProtoIdent payee = 5;
+    instrument.instrument.ProtoInstrument instrument = 6;
+    repeated line.line.ProtoLine lines = 7;
+    id.ident.ProtoIdent transaction_id = 8;
+    int64 transaction_version = 9;
+  }
+
+  message ProtoReturnCreated {
+    id.ident.ProtoIdent return_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+    // epoch days
+    int32 date = 3;
+    id.ident.ProtoIdent deposit_id = 4;
+    instrument.instrument.ProtoInstrument instrument = 5;
+    repeated return.return.ProtoReturnSource sources = 6;
+    id.ident.ProtoIdent transaction_id = 7;
+  }
+
+  message ProtoCancellationCreated {
+    id.ident.ProtoIdent cancellation_id = 1;
+    id.ident.ProtoIdent journal_id = 2;
+    // epoch days
+    int32 date = 3;
+    id.ident.ProtoIdent payment_id = 4;
+    repeated line.line.ProtoLine lines = 5;
+    id.ident.ProtoIdent transaction_id = 6;
+  }
+
 
   oneof journal_domain_event_type {
     ProtoJournalCreated journal_created = 1;
@@ -114,7 +207,19 @@ message ProtoJournalDomainEvent {
     ProtoFileDeleted file_deleted = 12;
     ProtoActivityCreated activity_created = 13;
     ProtoFundCreated fund_created = 14;
-    ProtoDonorCreated donor_created = 15;
-    ProtoDonationCreated donation_created = 16;
+    ProtoPartyCreated party_created = 15;
+    ProtoPartyRenamed party_renamed = 16;
+    ProtoDepositCreated deposit_created = 17;
+    ProtoDepositSubmitted deposit_submitted = 21;
+    ProtoPaymentCreated payment_created = 22;
+    ProtoReturnCreated return_created = 28;
+    ProtoCancellationCreated cancellation_created = 29;
+    ProtoTransactionEntriesModified transaction_entries_modified = 30;
+    ProtoDepositInstrumentsAdded deposit_instruments_added = 31;
+    ProtoDepositSourcesAdded deposit_sources_added = 32;
+    ProtoDepositInstrumentsModified deposit_instruments_modified = 33;
+    ProtoDepositSourcesModified deposit_sources_modified = 34;
+    ProtoDepositInstrumentsRemoved deposit_instruments_removed = 35;
+    ProtoDepositSourcesRemoved deposit_sources_removed = 36;
   }
 }

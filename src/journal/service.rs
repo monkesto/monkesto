@@ -3,14 +3,17 @@ use crate::authority::{Actor, Authority};
 use crate::id::Ident;
 use crate::journal::account::AccountId;
 use crate::journal::activity::ActivityId;
-use crate::journal::donation::DonationId;
-use crate::journal::donation::donor::DonorId;
+use crate::journal::cancellation::CancellationId;
+use crate::journal::deposit::DepositId;
 use crate::journal::error::JournalError::InvalidJournal;
 use crate::journal::error::{JournalError, JournalResult};
 use crate::journal::event::JournalDomainEvent;
 use crate::journal::file::{FileId, ObjectStore};
 use crate::journal::fund::FundId;
+use crate::journal::party::PartyId;
+use crate::journal::payment::PaymentId;
 use crate::journal::projection;
+use crate::journal::r#return::ReturnId;
 use crate::journal::transaction::TransactionId;
 use crate::journal::{JournalId, Permissions};
 use axum_login::tracing::error;
@@ -32,12 +35,15 @@ pub(crate) mod stream_lock {
     use crate::journal::JournalId;
     use crate::journal::account::AccountId;
     use crate::journal::activity::ActivityId;
-    use crate::journal::donation::DonationId;
-    use crate::journal::donation::donor::DonorId;
+    use crate::journal::cancellation::CancellationId;
+    use crate::journal::deposit::DepositId;
     use crate::journal::error::JournalResult;
     use crate::journal::event::JournalDomainEvent;
     use crate::journal::file::FileId;
     use crate::journal::fund::FundId;
+    use crate::journal::party::PartyId;
+    use crate::journal::payment::PaymentId;
+    use crate::journal::r#return::ReturnId;
     use crate::journal::service::{
         EventAction, EventId, EventType, StreamType, Version, handle_missing_stream,
         handle_unique_violation,
@@ -46,12 +52,13 @@ pub(crate) mod stream_lock {
     use crate::time::Timestamp;
     use sqlx::{Postgres, QueryBuilder, Transaction};
     use std::collections::HashMap;
+    use std::ops::Deref;
 
     pub struct StreamHandle {
         journal_id: JournalId,
         stream_id: Ident,
         stream_type: StreamType,
-        version: Version,
+        pub version: Version,
     }
 
     #[derive(sqlx::FromRow)]
@@ -60,10 +67,10 @@ pub(crate) mod stream_lock {
         valid: bool,
     }
 
-    async fn get_stream_info(
+    async fn get_stream_info<I: Copy + Deref<Target = Ident>>(
         tx: &mut Transaction<'_, Postgres>,
         journal_id: JournalId,
-        stream_id: Ident,
+        stream_id: I,
         stream_type: StreamType,
         write_lock: bool,
     ) -> JournalResult<Version> {
@@ -81,7 +88,7 @@ pub(crate) mod stream_lock {
             builder.push(" AND ");
             builder.push(stream_prefix);
             builder.push("_id =  ");
-            builder.push_bind(stream_id);
+            builder.push_bind(stream_id.deref());
         }
 
         if write_lock {
@@ -100,7 +107,7 @@ pub(crate) mod stream_lock {
         {
             Ok(info.version)
         } else {
-            Err(handle_missing_stream(stream_id, stream_type))
+            Err(handle_missing_stream(*stream_id.deref(), stream_type))
         }
     }
 
@@ -108,17 +115,17 @@ pub(crate) mod stream_lock {
     /// returns an error if it doesn't exist or has been deleted
     ///
     /// this method gets a write lock; prefer assert_stream_exists if you do not plan to modify the stream
-    pub async fn get_stream_handle(
+    pub async fn get_stream_handle<I: Copy + Deref<Target = Ident>>(
         tx: &mut Transaction<'_, Postgres>,
         journal_id: JournalId,
-        stream_id: Ident,
+        stream_id: I,
         stream_type: StreamType,
     ) -> JournalResult<StreamHandle> {
         let version = get_stream_info(tx, journal_id, stream_id, stream_type, true).await?;
 
         Ok(StreamHandle {
             journal_id,
-            stream_id,
+            stream_id: *stream_id.deref(),
             stream_type,
             version,
         })
@@ -130,10 +137,10 @@ pub(crate) mod stream_lock {
     ///
     /// this method gets a read lock on the stream if it exists,
     /// ensuring it won't be modified before the transaction is committed
-    pub async fn assert_stream_exists(
+    pub async fn assert_stream_exists<I: Copy + Deref<Target = Ident>>(
         tx: &mut Transaction<'_, Postgres>,
         journal_id: JournalId,
-        stream_id: Ident,
+        stream_id: I,
         stream_type: StreamType,
     ) -> JournalResult<()> {
         _ = get_stream_info(tx, journal_id, stream_id, stream_type, false).await?;
@@ -149,10 +156,10 @@ pub(crate) mod stream_lock {
     ///
     /// this method gets a read lock on the streams if they exist,
     /// ensuring they won't be modified before the transaction is committed
-    pub async fn assert_multiple_streams_exist(
+    pub async fn assert_multiple_streams_exist<I: Copy + Deref<Target = Ident>>(
         tx: &mut Transaction<'_, Postgres>,
         journal_id: JournalId,
-        stream_ids: &[Ident],
+        stream_ids: &[I],
         stream_type: StreamType,
     ) -> JournalResult<()> {
         assert_ne!(
@@ -176,7 +183,12 @@ pub(crate) mod stream_lock {
         builder.push(" AND ");
         builder.push(stream_prefix);
         builder.push("_id =  ANY(");
-        builder.push_bind(stream_ids);
+        builder.push_bind(
+            stream_ids
+                .iter()
+                .map(|id| id.deref())
+                .collect::<Vec<_>>(),
+        );
         builder.push(")");
 
         builder.push(" FOR SHARE");
@@ -190,8 +202,8 @@ pub(crate) mod stream_lock {
             .collect();
 
         for id in stream_ids {
-            if !stream_info.get(id).copied().unwrap_or(false) {
-                return Err(handle_missing_stream(*id, stream_type));
+            if !stream_info.get(id.deref()).copied().unwrap_or(false) {
+                return Err(handle_missing_stream(*id.deref(), stream_type));
             }
         }
 
@@ -272,7 +284,10 @@ pub(crate) mod stream_lock {
         Ok(event_id)
     }
 
-    pub async fn batch_append_creation_event_in_tx(
+    /// Append new streams in bulk, including additions and submission for new deposits.
+    /// A deposit must be created earlier in the same batch before it can be extended.
+    /// Panics if an event is incompatible with a new stream.
+    pub async fn batch_append_creation_submission_event_in_tx(
         tx: &mut Transaction<'_, Postgres>,
         events: impl Iterator<
             Item = (
@@ -284,14 +299,20 @@ pub(crate) mod stream_lock {
             ),
         >,
     ) -> JournalResult<(EventId, EventId)> {
+        use EventType::*;
+
         let mut journal_streams: Vec<JournalId> = Vec::new();
         let mut account_streams: Vec<(JournalId, AccountId)> = Vec::new();
         let mut fund_streams: Vec<(JournalId, FundId)> = Vec::new();
         let mut activity_streams: Vec<(JournalId, ActivityId)> = Vec::new();
         let mut transaction_streams: Vec<(JournalId, TransactionId)> = Vec::new();
+        let mut party_streams: Vec<(JournalId, PartyId)> = Vec::new();
+        let mut deposit_streams: HashMap<(JournalId, DepositId), Version> = HashMap::new();
+        let mut payment_streams: HashMap<(JournalId, PaymentId), Version> = HashMap::new();
+        let mut return_streams: HashMap<(JournalId, ReturnId), Version> = HashMap::new();
+        let mut cancellation_streams: HashMap<(JournalId, CancellationId), Version> =
+            HashMap::new();
         let mut file_streams: Vec<(JournalId, FileId)> = Vec::new();
-        let mut donor_streams: Vec<(JournalId, DonorId)> = Vec::new();
-        let mut donation_streams: Vec<(JournalId, DonationId)> = Vec::new();
 
         let mut event_builder: QueryBuilder<Postgres> = QueryBuilder::new(
             "INSERT INTO journal_events (journal_id, stream_type, stream_id, version, event_type, payload, user_id, authority, timestamp, display_timestamp) ",
@@ -299,45 +320,71 @@ pub(crate) mod stream_lock {
         event_builder.push_values(
             events,
             |mut row, (payload, user_id, authority, timestamp, display_timestamp)| {
-                assert_eq!(payload.event_action(), EventAction::Created);
+                let mut version = 0;
 
                 match payload.event_type() {
-                    EventType::JournalCreated => {
+                    JournalCreated => {
                         journal_streams.push(JournalId(payload.stream_id()))
                     }
-                    EventType::AccountCreated => {
+                    AccountCreated => {
                         account_streams.push((payload.journal_id(), AccountId(payload.stream_id())))
                     }
-                    EventType::FundCreated => {
+                    FundCreated => {
                         fund_streams.push((payload.journal_id(), FundId(payload.stream_id())))
                     }
-                    EventType::ActivityCreated => activity_streams
+                    ActivityCreated => activity_streams
                         .push((payload.journal_id(), ActivityId(payload.stream_id()))),
-                    EventType::TransactionCreated => transaction_streams
+                    TransactionCreated => transaction_streams
                         .push((payload.journal_id(), TransactionId(payload.stream_id()))),
-                    EventType::FileUploaded => {
+                    FileUploaded => {
                         file_streams.push((payload.journal_id(), FileId(payload.stream_id())))
                     }
-                    EventType::DonorCreated => {
-                        donor_streams.push((payload.journal_id(), DonorId(payload.stream_id())))
+                    PartyCreated => {
+                        party_streams.push((payload.journal_id(), PartyId(payload.stream_id())))
                     }
-                    EventType::DonationCreated => donation_streams
-                        .push((payload.journal_id(), DonationId(payload.stream_id()))),
+                    DepositCreated => {
+                        deposit_streams.insert((payload.journal_id(), DepositId(payload.stream_id())), 0);
+                    }
+                    DepositInstrumentsAdded
+                    | DepositSourcesAdded
+                    | DepositSubmitted => {
+                        let stream_version = deposit_streams
+                            .get_mut(&(payload.journal_id(), DepositId(payload.stream_id())))
+                            .expect("deposit must be created in the same batch");
+                        *stream_version += 1;
+                        version = *stream_version;
+                    }
+                    PaymentCreated => {
+                        payment_streams.insert((payload.journal_id(), PaymentId(payload.stream_id())), 0);
+                    }
+                    ReturnCreated => {
+                        return_streams.insert((payload.journal_id(), ReturnId(payload.stream_id())), 0);
+                    }
+                    CancellationCreated => {
+                        cancellation_streams.insert((payload.journal_id(), CancellationId(payload.stream_id())), 0);
+                    }
 
-                    EventType::JournalDeleted => unreachable!(),
+                    JournalDeleted
                     // member events are journal modification events
-                    EventType::MemberAdded => unreachable!(),
-                    EventType::MemberPermissionsUpdated => unreachable!(),
-                    EventType::MemberRemoved => unreachable!(),
-                    EventType::AccountRenamed => unreachable!(),
-                    EventType::AccountDeleted => unreachable!(),
-                    EventType::FileDeleted => unreachable!(),
+                    | MemberAdded
+                    | MemberPermissionsUpdated
+                    | MemberRemoved
+                    | AccountRenamed
+                    | AccountDeleted
+                    | FileDeleted
+                    | PartyRenamed
+                    | DepositInstrumentsModified
+                    | DepositSourcesModified
+                    | DepositInstrumentsRemoved
+                    | DepositSourcesRemoved
+                    | TransactionEntriesModified
+                     => unreachable!(),
                 }
 
                 row.push_bind(payload.journal_id());
                 row.push_bind(payload.stream_type() as i16);
                 row.push_bind(payload.stream_id());
-                row.push_bind(0);
+                row.push_bind(version);
                 row.push_bind(payload.event_type() as i16);
                 row.push_bind(payload);
                 row.push_bind(user_id);
@@ -430,31 +477,82 @@ pub(crate) mod stream_lock {
             file_builder.build().execute(&mut **tx).await?;
         }
 
-        if !donor_streams.is_empty() {
-            let mut donor_builder: QueryBuilder<Postgres> = QueryBuilder::new(
-                "INSERT INTO donor_stream (journal_id, donor_id, version, valid) ",
+        if !party_streams.is_empty() {
+            let mut party_builder: QueryBuilder<Postgres> = QueryBuilder::new(
+                "INSERT INTO party_stream (journal_id, party_id, version, valid) ",
             );
-            donor_builder.push_values(donor_streams, |mut row, (journal_id, donor_id)| {
+            party_builder.push_values(party_streams, |mut row, (journal_id, party_id)| {
                 row.push_bind(journal_id);
-                row.push_bind(donor_id);
+                row.push_bind(party_id);
                 row.push_bind(0);
                 row.push_bind(true);
             });
-            donor_builder.build().execute(&mut **tx).await?;
+            party_builder.build().execute(&mut **tx).await?;
         }
 
-        if !donation_streams.is_empty() {
-            let mut donation_builder: QueryBuilder<Postgres> = QueryBuilder::new(
-                "INSERT INTO donation_stream (journal_id, donation_id, version, valid) ",
+        if !deposit_streams.is_empty() {
+            let mut deposit_builder: QueryBuilder<Postgres> = QueryBuilder::new(
+                "INSERT INTO deposit_stream (journal_id, deposit_id, version, valid) ",
             );
-            donation_builder.push_values(donation_streams, |mut row, (journal_id, donation_id)| {
-                row.push_bind(journal_id);
-                row.push_bind(donation_id);
-                row.push_bind(0);
-                row.push_bind(true);
-            });
-            donation_builder.build().execute(&mut **tx).await?;
-        };
+            deposit_builder.push_values(
+                deposit_streams,
+                |mut row, ((journal_id, deposit_id), version)| {
+                    row.push_bind(journal_id);
+                    row.push_bind(deposit_id);
+                    row.push_bind(version);
+                    row.push_bind(true);
+                },
+            );
+            deposit_builder.build().execute(&mut **tx).await?;
+        }
+
+        if !payment_streams.is_empty() {
+            let mut payment_builder: QueryBuilder<Postgres> = QueryBuilder::new(
+                "INSERT INTO payment_stream (journal_id, payment_id, version, valid) ",
+            );
+            payment_builder.push_values(
+                payment_streams,
+                |mut row, ((journal_id, payment_id), version)| {
+                    row.push_bind(journal_id);
+                    row.push_bind(payment_id);
+                    row.push_bind(version);
+                    row.push_bind(true);
+                },
+            );
+            payment_builder.build().execute(&mut **tx).await?;
+        }
+
+        if !return_streams.is_empty() {
+            let mut deposit_builder: QueryBuilder<Postgres> = QueryBuilder::new(
+                "INSERT INTO return_stream (journal_id, return_id, version, valid) ",
+            );
+            deposit_builder.push_values(
+                return_streams,
+                |mut row, ((journal_id, return_id), version)| {
+                    row.push_bind(journal_id);
+                    row.push_bind(return_id);
+                    row.push_bind(version);
+                    row.push_bind(true);
+                },
+            );
+            deposit_builder.build().execute(&mut **tx).await?;
+        }
+
+        if !cancellation_streams.is_empty() {
+            let mut deposit_builder: QueryBuilder<Postgres> = QueryBuilder::new(
+                "INSERT INTO cancellation_stream (journal_id, cancellation_id, version, valid) ",
+            );
+            deposit_builder.push_values(
+                cancellation_streams,
+                |mut row, ((journal_id, cancellation_id), version)| {
+                    row.push_bind(journal_id);
+                    row.push_bind(cancellation_id);
+                    row.push_bind(version);
+                    row.push_bind(true);
+                },
+            );
+            deposit_builder.build().execute(&mut **tx).await?;
+        }
 
         let mut ids = event_ids.into_iter();
         let first_id = ids
@@ -558,13 +656,17 @@ pub enum StreamType {
     Fund = 4,
     Transaction = 5,
     File = 6,
-    Donor = 7,
-    Donation = 8,
+    Party = 7,
+    Deposit = 8,
+    Payment = 9,
+    Return = 10,
+    Cancellation = 11,
 }
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum EventAction {
     Created,
     Modified,
+    Submitted,
     Deleted,
 }
 
@@ -577,8 +679,11 @@ impl StreamType {
             StreamType::Fund => "fund",
             StreamType::Transaction => "transaction",
             StreamType::File => "file",
-            StreamType::Donor => "donor",
-            StreamType::Donation => "donation",
+            StreamType::Party => "party",
+            StreamType::Deposit => "deposit",
+            StreamType::Payment => "payment",
+            StreamType::Return => "return",
+            StreamType::Cancellation => "cancellation",
         }
     }
 }
@@ -596,6 +701,11 @@ impl TryFrom<i16> for StreamType {
             x if x == StreamType::Activity as i16 => Ok(StreamType::Activity),
             x if x == StreamType::Fund as i16 => Ok(StreamType::Fund),
             x if x == StreamType::File as i16 => Ok(StreamType::File),
+            x if x == StreamType::Party as i16 => Ok(StreamType::Party),
+            x if x == StreamType::Deposit as i16 => Ok(StreamType::Deposit),
+            x if x == StreamType::Payment as i16 => Ok(StreamType::Payment),
+            x if x == StreamType::Return as i16 => Ok(StreamType::Return),
+            x if x == StreamType::Cancellation as i16 => Ok(StreamType::Cancellation),
             _ => Err(StreamTypeFromIntError(value)),
         }
     }
@@ -615,10 +725,22 @@ pub enum EventType {
     FundCreated = 301,
     ActivityCreated = 401,
     TransactionCreated = 501,
+    TransactionEntriesModified = 502,
     FileUploaded = 601,
     FileDeleted = 602,
-    DonorCreated = 701,
-    DonationCreated = 801,
+    PartyCreated = 701,
+    PartyRenamed = 702,
+    DepositCreated = 801,
+    DepositInstrumentsAdded = 802,
+    DepositSourcesAdded = 803,
+    DepositInstrumentsModified = 804,
+    DepositSourcesModified = 805,
+    DepositInstrumentsRemoved = 806,
+    DepositSourcesRemoved = 807,
+    DepositSubmitted = 808,
+    PaymentCreated = 901,
+    ReturnCreated = 1001,
+    CancellationCreated = 1101,
 }
 
 #[derive(Error, Debug)]
@@ -628,24 +750,44 @@ pub struct EventTypeFromIntError(i16);
 impl TryFrom<i16> for EventType {
     type Error = EventTypeFromIntError;
     fn try_from(value: i16) -> Result<Self, Self::Error> {
-        match value {
-            x if x == EventType::JournalCreated as i16 => Ok(EventType::JournalCreated),
-            x if x == EventType::JournalDeleted as i16 => Ok(EventType::JournalDeleted),
-            x if x == EventType::MemberAdded as i16 => Ok(EventType::MemberAdded),
-            x if x == EventType::MemberPermissionsUpdated as i16 => {
-                Ok(EventType::MemberPermissionsUpdated)
-            }
-            x if x == EventType::MemberRemoved as i16 => Ok(EventType::MemberRemoved),
-            x if x == EventType::AccountCreated as i16 => Ok(EventType::AccountCreated),
-            x if x == EventType::AccountRenamed as i16 => Ok(EventType::AccountRenamed),
-            x if x == EventType::AccountDeleted as i16 => Ok(EventType::AccountDeleted),
-            x if x == EventType::FundCreated as i16 => Ok(EventType::FundCreated),
-            x if x == EventType::ActivityCreated as i16 => Ok(EventType::ActivityCreated),
-            x if x == EventType::TransactionCreated as i16 => Ok(EventType::TransactionCreated),
-            x if x == EventType::FileUploaded as i16 => Ok(EventType::FileUploaded),
-            x if x == EventType::FileDeleted as i16 => Ok(EventType::FileDeleted),
-            _ => Err(EventTypeFromIntError(value)),
-        }
+        use EventType::*;
+
+        let event_type = match value {
+            x if x == JournalCreated as i16 => JournalCreated,
+            x if x == JournalDeleted as i16 => JournalDeleted,
+            x if x == MemberAdded as i16 => MemberAdded,
+            x if x == MemberPermissionsUpdated as i16 => MemberPermissionsUpdated,
+            x if x == MemberRemoved as i16 => MemberRemoved,
+            x if x == AccountCreated as i16 => AccountCreated,
+            x if x == AccountRenamed as i16 => AccountRenamed,
+            x if x == AccountDeleted as i16 => AccountDeleted,
+            x if x == FundCreated as i16 => FundCreated,
+            x if x == ActivityCreated as i16 => ActivityCreated,
+            x if x == TransactionCreated as i16 => TransactionCreated,
+            x if x == FileUploaded as i16 => FileUploaded,
+            x if x == FileDeleted as i16 => FileDeleted,
+
+            x if x == PartyCreated as i16 => PartyCreated,
+            x if x == PartyRenamed as i16 => PartyRenamed,
+
+            x if x == DepositCreated as i16 => DepositCreated,
+            x if x == DepositInstrumentsAdded as i16 => DepositInstrumentsAdded,
+            x if x == DepositSourcesAdded as i16 => DepositSourcesAdded,
+            x if x == DepositInstrumentsModified as i16 => DepositInstrumentsModified,
+            x if x == DepositSourcesModified as i16 => DepositSourcesModified,
+            x if x == DepositInstrumentsRemoved as i16 => DepositInstrumentsRemoved,
+            x if x == DepositSourcesRemoved as i16 => DepositSourcesRemoved,
+
+            x if x == DepositInstrumentsRemoved as i16 => DepositInstrumentsRemoved,
+            x if x == DepositSubmitted as i16 => DepositSubmitted,
+            x if x == PaymentCreated as i16 => PaymentCreated,
+            x if x == ReturnCreated as i16 => ReturnCreated,
+            x if x == CancellationCreated as i16 => CancellationCreated,
+            x if x == TransactionEntriesModified as i16 => TransactionEntriesModified,
+            _ => return Err(EventTypeFromIntError(value)),
+        };
+
+        Ok(event_type)
     }
 }
 
@@ -666,8 +808,13 @@ fn handle_unique_violation(
                 JournalError::TransactionIdCollision(TransactionId(stream_id))
             }
             StreamType::File => JournalError::FileIdCollision(FileId(stream_id)),
-            StreamType::Donor => JournalError::DonorIdCollision(DonorId(stream_id)),
-            StreamType::Donation => JournalError::DonationIdCollision(DonationId(stream_id)),
+            StreamType::Party => JournalError::PartyIdCollision(PartyId(stream_id)),
+            StreamType::Deposit => JournalError::DepositIdCollision(DepositId(stream_id)),
+            StreamType::Payment => JournalError::PaymentIdCollision(PaymentId(stream_id)),
+            StreamType::Return => JournalError::ReturnIdCollision(ReturnId(stream_id)),
+            StreamType::Cancellation => {
+                JournalError::CancellationIdCollision(CancellationId(stream_id))
+            }
         };
     }
     JournalError::from(error)
@@ -683,8 +830,11 @@ fn handle_missing_stream(stream_id: Ident, stream_type: StreamType) -> JournalEr
         StreamType::Fund => InvalidFund(FundId(stream_id)),
         StreamType::Transaction => InvalidTransaction(TransactionId(stream_id)),
         StreamType::File => InvalidFile(FileId(stream_id)),
-        StreamType::Donor => InvalidDonor(DonorId(stream_id)),
-        StreamType::Donation => InvalidDonation(DonationId(stream_id)),
+        StreamType::Party => InvalidParty(PartyId(stream_id)),
+        StreamType::Deposit => InvalidDeposit(DepositId(stream_id)),
+        StreamType::Payment => InvalidPayment(PaymentId(stream_id)),
+        StreamType::Return => InvalidReturn(ReturnId(stream_id)),
+        StreamType::Cancellation => InvalidCancellation(CancellationId(stream_id)),
     }
 }
 

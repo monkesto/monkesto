@@ -13,6 +13,7 @@ message ProtoEntryKind {
   oneof proto_entry_kind_variant {
     id.ident.ProtoIdent account = 1;
     ProtoActivityEntryKind activity = 2;
+    id.ident.ProtoIdent party = 3;
   }
 }
 

@@ -1,6 +1,6 @@
 use super::JewelImportError;
+use super::conversion::PreparedImport;
 use super::jobs::{ImportJob, ImportPhase, ImportStatus, supervise};
-use super::reconciliation::{ImportResolutions, PreparedImport};
 use crate::authn::get_user;
 use crate::authority::{Actor, Authority};
 use crate::journal::JournalId;
@@ -80,11 +80,12 @@ pub async fn start_import(
             let data = service
                 .get_jewel_db(journal_id, file_id, authority, 0, 0)
                 .await?;
-            let prepared = tokio::task::spawn_blocking(move || PreparedImport::new(data))
-                .await
-                .map_err(|_| {
-                    JewelImportError::InvalidData("Could not analyze the Jewel database".into())
-                })??;
+            let prepared =
+                tokio::task::spawn_blocking(move || PreparedImport::new(data, journal_id))
+                    .await
+                    .map_err(|_| {
+                        JewelImportError::InvalidData("Could not analyze the Jewel database".into())
+                    })??;
             let report = prepared.report.clone();
             let mut jobs = service.jewel_imports.lock().await;
             let job = jobs
@@ -97,7 +98,7 @@ pub async fn start_import(
             status.send_modify(|status| {
                 status.set_phase(
                     ImportPhase::Review,
-                    "Review the import and resolve any discrepancies before saving.",
+                    "Review the prepared import before saving.",
                 );
                 status.report = Some(report);
             });
@@ -136,7 +137,6 @@ pub async fn confirm_import(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
     Path((journal_id, file_id)): Path<(String, String)>,
-    Json(resolutions): Json<ImportResolutions>,
 ) -> Result<Response, JournalError> {
     let user = get_user(session)?;
     let authority = Authority::Direct(Actor::User(user.id));
@@ -160,30 +160,20 @@ pub async fn confirm_import(
     ) {
         return Ok(status_response(current));
     }
-    let prepared = job.prepared.as_ref().ok_or_else(|| {
+    let prepared = job.prepared.take().ok_or_else(|| {
         JewelImportError::InvalidData(
             "Wait until the database has been checked before importing".into(),
         )
     })?;
-    prepared.validate_resolutions(&resolutions)?;
-    let prepared = job
-        .prepared
-        .take()
-        .ok_or_else(|| JewelImportError::InvalidData("This import has already started".into()))?;
     let status = job.status.clone();
     status.send_modify(|status| {
-        status.set_phase(ImportPhase::Saving, "Preparing the records to save.")
+        status.set_phase(ImportPhase::Saving, "Saving the imported records.")
     });
     let initial_status = status.borrow().clone();
     drop(jobs);
     supervise(status.clone(), async move {
-        let events = tokio::task::spawn_blocking(move || prepared.events(journal_id, &resolutions))
-            .await
-            .map_err(|_| {
-                JewelImportError::InvalidData("Could not prepare the import records".into())
-            })??;
         let receipt = service
-            .import_jewel_database(journal_id, file_id, events, authority, &status)
+            .import_jewel_database(journal_id, file_id, prepared.events, authority, &status)
             .await?;
         service
             .track_jewel_projection(journal_id, receipt, status)

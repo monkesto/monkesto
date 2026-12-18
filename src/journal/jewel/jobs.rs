@@ -1,11 +1,11 @@
 use super::JewelImportError;
-use super::conversion::PreparedEvent;
-use super::reconciliation::{ImportReport, PreparedImport};
+use super::conversion::{ImportReport, PreparedEvent, PreparedImport};
 use crate::authority::Authority;
 use crate::journal::error::{JournalError, JournalResult};
+use crate::journal::event::JournalDomainEvent;
 use crate::journal::file::FileId;
 use crate::journal::service::stream_lock::{
-    assert_stream_exists, batch_append_creation_event_in_tx,
+    assert_stream_exists, batch_append_creation_submission_event_in_tx,
 };
 use crate::journal::service::{JournalService, StreamType};
 use crate::journal::{JournalId, Permissions};
@@ -66,8 +66,11 @@ pub fn import_permissions() -> Permissions {
         | Permissions::CREATE_ACTIVITY
         | Permissions::CREATE_FUND
         | Permissions::APPEND_TRANSACTION
-        | Permissions::ADD_DONOR
-        | Permissions::ADD_DONATION
+        | Permissions::CREATE_PARTY
+        | Permissions::CREATE_DEPOSIT
+        | Permissions::CREATE_PAYMENT
+        | Permissions::CREATE_RETURN
+        | Permissions::CREATE_CANCELLATION
 }
 
 pub fn supervise(
@@ -141,7 +144,7 @@ impl JournalService {
             import_permissions(),
         )
         .await?;
-        assert_stream_exists(&mut transaction, journal_id, *file_id, StreamType::File).await?;
+        assert_stream_exists(&mut transaction, journal_id, file_id, StreamType::File).await?;
         let inserted = sqlx::query_scalar!(
             "INSERT INTO jewel_imports (journal_id, file_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING file_id",
             journal_id as JournalId,
@@ -159,17 +162,29 @@ impl JournalService {
         });
         let mut first_event_id = 0;
         let mut last_event_id = 0;
-        let mut event_iter = events.into_iter();
+        let mut event_iter = events.into_iter().peekable();
         let mut index = 0;
 
         loop {
-            let event_chunk = event_iter.by_ref().take(500);
-            let len = event_chunk.len();
-            if len == 0 {
+            let mut event_chunk: Vec<_> = event_iter.by_ref().take(500).collect();
+            if event_chunk.is_empty() {
                 break;
             }
 
-            let (chunk_first, chunk_last) = batch_append_creation_event_in_tx(
+            // The batch owns the new deposit stream and its initial events.
+            while let Some(event) = event_iter.next_if(|event| {
+                matches!(
+                    event.payload,
+                    JournalDomainEvent::DepositInstrumentsAdded { .. }
+                        | JournalDomainEvent::DepositSourcesAdded { .. }
+                        | JournalDomainEvent::DepositSubmitted { .. }
+                )
+            }) {
+                event_chunk.push(event);
+            }
+            let len = event_chunk.len();
+
+            let (chunk_first, chunk_last) = batch_append_creation_submission_event_in_tx(
                 &mut transaction,
                 event_chunk.into_iter().map(|prepared_event| {
                     (

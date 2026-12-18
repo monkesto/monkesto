@@ -133,7 +133,7 @@ impl JournalService {
             .await?;
 
         let stream_handle =
-            get_stream_handle(&mut tx, journal_id, *account_id, StreamType::Account).await?;
+            get_stream_handle(&mut tx, journal_id, account_id, StreamType::Account).await?;
 
         let event_id = append_modification_event_in_tx(
             &mut tx,
@@ -141,7 +141,7 @@ impl JournalService {
             JournalDomainEvent::AccountRenamed {
                 journal_id,
                 account_id,
-                new_name,
+                name: new_name,
             },
             None,
             authority,
@@ -169,7 +169,7 @@ impl JournalService {
             .await?;
 
         let stream_handle =
-            get_stream_handle(&mut tx, journal_id, *account_id, StreamType::Account).await?;
+            get_stream_handle(&mut tx, journal_id, account_id, StreamType::Account).await?;
 
         let event_id = append_modification_event_in_tx(
             &mut tx,

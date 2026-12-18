@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package proto.journal.instrument.instrument;
+
+import "google/protobuf/empty.proto";
+
+message ProtoInstrumentKind {
+  message CheckInstrumentKind {
+    optional string number = 1;
+  }
+
+  message CardInstrumentKind {
+    optional string reference = 1;
+  }
+
+  message ElectronicInstrumentKind {
+    optional string reference = 1;
+  }
+
+  oneof proto_instrument_kind_kind {
+    google.protobuf.Empty cash = 1;
+    CheckInstrumentKind check = 2;
+    CardInstrumentKind card = 3;
+    ElectronicInstrumentKind electronic = 4;
+
+  }
+}
+
+message ProtoInstrument {
+  int64 id = 1;
+  ProtoInstrumentKind kind = 2;
+  int64 amount = 3;
+}

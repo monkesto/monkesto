@@ -5,14 +5,18 @@ use crate::id::ident_error::IdentError;
 use crate::journal::account::{AccountId, AccountTypeFromIntError};
 use crate::journal::activity::ActivityId;
 use crate::journal::activity::kind::ActivityKindFromIntError;
-use crate::journal::donation::donor::DonorId;
-use crate::journal::donation::{CheckNumFromStrError, DonationId};
+use crate::journal::cancellation::CancellationId;
+use crate::journal::deposit::{DepositId, DepositValidationError};
 use crate::journal::error::transaction_validation::TransactionValidationError;
 use crate::journal::file::FileId;
 use crate::journal::fund::FundId;
 use crate::journal::jewel::JewelImportError;
-use crate::journal::transaction::TransactionId;
+use crate::journal::party::PartyId;
+use crate::journal::payment::PaymentId;
+use crate::journal::r#return::{ReturnId, ReturnValidationError};
+use crate::journal::service::{EventType, StreamType};
 use crate::journal::transaction::memo::MemoError;
+use crate::journal::transaction::{FinancialPeriodFromIntError, TransactionId};
 use crate::journal::{JournalId, PermissionDecodeError, Permissions};
 use crate::name::NameError;
 use crate::proto::DecodeError;
@@ -42,6 +46,21 @@ pub enum JournalError {
 
     #[error("a file already exists with the id {0}")]
     FileIdCollision(FileId),
+
+    #[error("a party already exists with the id {0}")]
+    PartyIdCollision(PartyId),
+
+    #[error("a deposit already exists with the id {0}")]
+    DepositIdCollision(DepositId),
+
+    #[error("a payment already exists with the id {0}")]
+    PaymentIdCollision(PaymentId),
+
+    #[error("a return already exists with the id {0}")]
+    ReturnIdCollision(ReturnId),
+
+    #[error("a cancellation already exists with the id {0}")]
+    CancellationIdCollision(CancellationId),
 
     #[error("invalid journal: {0}")]
     InvalidJournal(JournalId),
@@ -92,6 +111,21 @@ pub enum JournalError {
     #[error("invalid file: {0}")]
     InvalidFile(FileId),
 
+    #[error("invalid party: {0}")]
+    InvalidParty(PartyId),
+
+    #[error("invalid deposit: {0}")]
+    InvalidDeposit(DepositId),
+
+    #[error("invalid payment: {0}")]
+    InvalidPayment(PaymentId),
+
+    #[error("invalid return: {0}")]
+    InvalidReturn(ReturnId),
+
+    #[error("invalid cancellation: {0}")]
+    InvalidCancellation(CancellationId),
+
     #[error("failed to import from a jewel database: {0}")]
     JewelImport(#[from] JewelImportError),
 
@@ -116,24 +150,28 @@ pub enum JournalError {
     #[error(transparent)]
     AccountTypeFromInt(#[from] AccountTypeFromIntError),
 
-    #[error("invalid donor: {0}")]
-    InvalidDonor(DonorId),
-
-    #[error("a donor already exists with the id {0}")]
-    DonorIdCollision(DonorId),
-
-    #[error("invalid donation: {0}")]
-    InvalidDonation(DonationId),
-
-    #[error("a donation already exists with the id {0}")]
-    DonationIdCollision(DonationId),
-
     #[error("multiple entries in the same donation have the id {0}")]
     #[expect(unused)]
     DonationEntryIdCollision(i64),
 
     #[error(transparent)]
-    CheckNumFromStr(#[from] CheckNumFromStrError),
+    DepositValidation(#[from] DepositValidationError),
+
+    #[error(transparent)]
+    FinancialPeriodFromInt(#[from] FinancialPeriodFromIntError),
+
+    #[error(
+        "encountered an unexpected event when building a statequery\n stream type: {:?}\n event type: {:?}",
+        stream_type,
+        event_type
+    )]
+    UnexpectedEventType {
+        stream_type: StreamType,
+        event_type: EventType,
+    },
+
+    #[error(transparent)]
+    ReturnValidation(#[from] ReturnValidationError),
 }
 
 impl<E, R> From<SdkError<E, R>> for JournalError {
@@ -148,7 +186,11 @@ impl IntoResponse for JournalError {
     fn into_response(self) -> Response {
         use JournalError::*;
         match self {
-            EventDecode(_) | PermissionDecode(_) | Sqlx { .. } | S3(_) => {
+            EventDecode(_)
+            | PermissionDecode(_)
+            | Sqlx { .. }
+            | S3(_)
+            | UnexpectedEventType { .. } => {
                 error!("{}", self);
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
             }
@@ -158,8 +200,11 @@ impl IntoResponse for JournalError {
             | FundIdCollision(_)
             | TransactionIdCollision(_)
             | FileIdCollision(_)
-            | DonorIdCollision(_)
-            | DonationIdCollision(_) => (
+            | PartyIdCollision(_)
+            | DepositIdCollision(_)
+            | PaymentIdCollision(_)
+            | ReturnIdCollision(_)
+            | CancellationIdCollision(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Id collision, try again.",
             )
@@ -170,8 +215,11 @@ impl IntoResponse for JournalError {
             | InvalidFund(_)
             | InvalidTransaction(_)
             | InvalidFile(_)
-            | InvalidDonor(_)
-            | InvalidDonation(_) => {
+            | InvalidParty(_)
+            | InvalidDeposit(_)
+            | InvalidPayment(_)
+            | InvalidReturn(_)
+            | InvalidCancellation(_) => {
                 (StatusCode::CONFLICT, "tried to fetch an invalid resource").into_response()
             }
             TransactionValidation(e) => e.into_response(),
@@ -215,12 +263,16 @@ impl IntoResponse for JournalError {
             AccountTypeFromInt(_) => {
                 (StatusCode::BAD_REQUEST, "Invalid account type").into_response()
             }
-            CheckNumFromStr(_) => (StatusCode::BAD_REQUEST, "Invalid check num").into_response(),
             DonationEntryIdCollision(_) => (
                 StatusCode::BAD_REQUEST,
                 "Multiple donation entries have the same id",
             )
                 .into_response(),
+            DepositValidation(e) => e.into_response(),
+            FinancialPeriodFromInt(_) => {
+                (StatusCode::BAD_REQUEST, "Invalid period").into_response()
+            }
+            ReturnValidation(e) => e.into_response(),
         }
     }
 }

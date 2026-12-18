@@ -9,18 +9,10 @@
     const form = document.getElementById("jewel-confirm");
     const confirmButton = document.getElementById("jewel-confirm-button");
     const retryButton = document.getElementById("jewel-retry");
-    const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
     let currentPhase = "preparing";
     let renderedReport = false;
     let submitting = false;
     let timer;
-
-    function element(tag, text, className) {
-        const node = document.createElement(tag);
-        if (text !== undefined) node.textContent = text;
-        if (className) node.className = className;
-        return node;
-    }
 
     function showError(message) {
         errorBox.textContent = (typeof message === "string" && message.trim())
@@ -73,62 +65,10 @@
 
     function renderReport(report) {
         document.getElementById("jewel-summary").textContent =
-            `${report.accounts.toLocaleString()} accounts, ${report.donors.toLocaleString()} donors, ` +
-            `${report.journals.toLocaleString()} transactions, ${report.reversals.toLocaleString()} reversals, ` +
-            `and ${(report.fund_reclassifications ?? 0).toLocaleString()} fund corrections. ` +
-            `${report.issues.length.toLocaleString()} offerings need a reconciliation choice.`;
-        const issues = document.getElementById("jewel-issues");
-        issues.replaceChildren();
-        if (report.issues.length === 0) {
-            issues.append(element("p", "No offerings require a reconciliation choice. You can start the import."));
-        } else {
-            issues.append(element("p", "Choose a treatment for each discrepancy. Keeping contributions may change balances; an adjustment preserves donor details while matching the deposit. Transaction only preserves the deposit without importing that offering's donor details.", "text-sm text-gray-600 dark:text-gray-400"));
-        }
-        for (const issue of report.issues) {
-            const card = element("section", undefined, "space-y-3 rounded-lg bg-white p-5 shadow-sm dark:bg-gray-800");
-            const headingId = `jewel-offering-${issue.offering_id}`;
-            const heading = element("h3", `Offering ${issue.offering_id} — ${issue.date}`, "font-semibold");
-            heading.id = headingId;
-            card.append(heading);
-            card.append(element("p", `Deposit date: ${issue.deposit_date}. OfferingTotal: ${money.format(issue.offering_total / 100)}. Envelopes: ${money.format(issue.envelope_total / 100)}. Donor contributions after offsets: ${money.format(issue.positive_contributions / 100)}. Net contributions: ${money.format(issue.contribution_total / 100)}. Bank journal: ${money.format(issue.bank_total / 100)}.`, "text-sm"));
-            for (const problem of issue.problems) card.append(element("p", problem, "text-sm"));
-            if (issue.differences.length > 0) {
-                const wrapper = element("div", undefined, "overflow-x-auto");
-                const table = element("table", undefined, "w-full text-left text-sm");
-                const header = element("tr");
-                for (const title of ["Account / fund", "From contributions", "Deposit journal"]) {
-                    const cell = element("th", title, "px-2 py-1");
-                    cell.scope = "col";
-                    header.append(cell);
-                }
-                const tableHead = element("thead");
-                tableHead.append(header);
-                table.append(tableHead);
-                const body = element("tbody");
-                for (const difference of issue.differences) {
-                    const row = element("tr");
-                    for (const value of [difference.name, money.format(difference.contributions / 100), money.format(difference.journal / 100)]) {
-                        row.append(element("td", value, "px-2 py-1"));
-                    }
-                    body.append(row);
-                }
-                table.append(body);
-                wrapper.append(table);
-                card.append(wrapper);
-            }
-            const select = element("select", undefined, "w-full rounded-md border border-gray-300 bg-white p-2 text-gray-900 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100");
-            select.dataset.offering = issue.offering_id;
-            select.required = true;
-            select.setAttribute("aria-labelledby", headingId);
-            select.append(new Option("Choose how to reconcile this offering", ""));
-            select.append(new Option("Keep deposit — transaction only, omit donor details", "journal_only"));
-            if (issue.has_contributions) {
-                select.append(new Option("Keep contributions — balances may differ from the deposit", "contributions"));
-                select.append(new Option("Keep donor details + adjustment to match the deposit", "adjustment"));
-            }
-            card.append(select);
-            issues.append(card);
-        }
+            `${report.accounts.toLocaleString()} accounts, ${report.parties.toLocaleString()} parties, and ` +
+            `${report.transactions.toLocaleString()} transactions, including ` +
+            `${report.deposits.toLocaleString()} deposits, ${report.payments.toLocaleString()} payments, ` +
+            `${report.returns.toLocaleString()} returns, and ${report.cancellations.toLocaleString()} cancellations.`;
 
         renderedReport = true;
     }
@@ -209,13 +149,8 @@
         if (submitting || !form.reportValidity()) return;
         submitting = true;
         confirmButton.disabled = true;
-        const offerings = Object.fromEntries(Array.from(form.querySelectorAll("select[data-offering]"), select => [select.dataset.offering, select.value]));
         try {
-            const status = await request("confirm", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ offerings }),
-            });
+            const status = await request("confirm", { method: "POST" });
             submitting = false;
             renderStatus(status);
         } catch (error) {

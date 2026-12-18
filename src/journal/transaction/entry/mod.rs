@@ -2,6 +2,7 @@ use crate::journal::account::AccountId;
 use crate::journal::activity::ActivityId;
 use crate::journal::activity::scope::ActivityScope;
 use crate::journal::fund::FundId;
+use crate::journal::party::PartyId;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use sqlx::encode::IsNull;
@@ -10,6 +11,8 @@ use sqlx::{Database, Decode, Encode, Postgres, Type};
 use std::fmt::Display;
 use std::ops::Deref;
 use thiserror::Error;
+
+pub type EntryId = i64;
 
 #[repr(i8)]
 #[derive(Copy, Clone, Default, Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -77,6 +80,9 @@ pub enum EntryKind {
         fund_id: FundId,
         scope: ActivityScope,
     },
+    Party {
+        party_id: PartyId,
+    },
 }
 
 impl Default for EntryKind {
@@ -131,6 +137,7 @@ impl From<EntryKind> for ProtoEntryKind {
                 fund_id: Some(fund_id.into()),
                 scope: scope as i32,
             }),
+            EntryKind::Party { party_id } => ProtoEntryKindVariant::Party(party_id.into()),
         };
 
         ProtoEntryKind {
@@ -154,6 +161,9 @@ impl TryFrom<ProtoEntryKind> for EntryKind {
                 fund_id: ek.fund_id.try_into()?,
                 scope: (ek.scope as i8).try_into()?,
             },
+            ProtoEntryKindVariant::Party(id) => EntryKind::Party {
+                party_id: id.try_into()?,
+            },
         };
 
         Ok(kind)
@@ -169,7 +179,7 @@ impl TryFrom<Option<ProtoEntryKind>> for EntryKind {
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct TransactionEntry {
-    pub entry_id: i64,
+    pub entry_id: EntryId,
     pub amount: u64,
     pub entry_side: EntrySide,
     pub entry_kind: EntryKind,

@@ -95,7 +95,7 @@ pub fn header(
 ) -> Markup {
     html! {
         nav aria-label="Journal sections" class="flex flex-wrap gap-1 border-b border-gray-200 pb-4 dark:border-gray-700" {
-            @for (label, path) in [("Overview", ""), ("Activities", "activity"), ("Funds", "fund"), ("Accounts", "account"), ("Donors", "donor"), ("Donations", "donation"), ("Transactions", "transaction")] {
+            @for (label, path) in [("Overview", ""), ("Activities", "activity"), ("Funds", "fund"), ("Accounts", "account"), ("Transactions", "transaction")] {
                 a href=(if path.is_empty() { format!("/journal/{journal_id}") } else { format!("/journal/{journal_id}/{path}") })
                     aria-current=[(path == section).then_some("page")]
                     class=(if path == section { "rounded-lg bg-indigo-50 px-3 py-2 text-sm font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300" } else { "rounded-lg px-3 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-900 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white" }) { (label) }

@@ -25,7 +25,7 @@ impl JournalService {
             .await?;
 
         let stream_handle =
-            get_stream_handle(&mut tx, journal_id, *journal_id, StreamType::Journal).await?;
+            get_stream_handle(&mut tx, journal_id, journal_id, StreamType::Journal).await?;
 
         let member_payload = get_latest_member_payload(&mut tx, journal_id, user_id).await?;
 
@@ -76,7 +76,7 @@ impl JournalService {
             .await?;
 
         let stream_handle =
-            get_stream_handle(&mut tx, journal_id, *journal_id, StreamType::Journal).await?;
+            get_stream_handle(&mut tx, journal_id, journal_id, StreamType::Journal).await?;
 
         let latest_member_payload = get_latest_member_payload(&mut tx, journal_id, user_id)
             .await?
@@ -126,7 +126,7 @@ impl JournalService {
             .await?;
 
         let stream_handle =
-            get_stream_handle(&mut tx, journal_id, *journal_id, StreamType::Journal).await?;
+            get_stream_handle(&mut tx, journal_id, journal_id, StreamType::Journal).await?;
 
         let latest_member_payload = get_latest_member_payload(&mut tx, journal_id, user_id)
             .await?

@@ -39,7 +39,7 @@ pub async fn import_jewel_page(
                 p class="mt-2 text-sm text-gray-600 dark:text-gray-400" { (file.name) }
             }
             ol class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3" aria-label="Import stages" {
-                li id="jewel-stage-prepare" class="rounded-md border border-gray-300 p-3 dark:border-gray-700" { "1. Read and reconcile" }
+                li id="jewel-stage-prepare" class="rounded-md border border-gray-300 p-3 dark:border-gray-700" { "1. Read and prepare" }
                 li id="jewel-stage-save" class="rounded-md border border-gray-300 p-3 dark:border-gray-700" { "2. Save records" }
                 li id="jewel-stage-project" class="rounded-md border border-gray-300 p-3 dark:border-gray-700" { "3. Update balances" }
             }
@@ -53,15 +53,13 @@ pub async fn import_jewel_page(
             }
             div id="jewel-error" hidden role="alert" class="rounded-md bg-red-50 p-4 text-red-800 dark:bg-red-950 dark:text-red-200" {}
             section id="jewel-review" hidden class="space-y-5" {
-                h2 class="text-xl font-semibold" { "Review and reconcile" }
+                h2 class="text-xl font-semibold" { "Review import" }
                 p id="jewel-summary" {}
                 p class="text-sm text-gray-600 dark:text-gray-400" {
-                    "No import changes have been saved yet. Check reversals use their deposit journal's bank and fund entries. "
-                    "The original donor contributions remain in giving history. "
-                    "Fund corrections move money between funds without changing the bank balance or donor total."
+                    "The import uses Jewel’s journal balances. Offerings that fit a deposit or return keep their supporting details. "
+                    "Other offerings are saved as journal transactions."
                 }
                 form id="jewel-confirm" class="space-y-5" {
-                    div id="jewel-issues" class="space-y-5" {}
                     button id="jewel-confirm-button" type="submit"
                         class="rounded-md bg-indigo-600 px-5 py-2 font-medium text-white hover:bg-indigo-700 disabled:opacity-50" { "Import records" }
                 }

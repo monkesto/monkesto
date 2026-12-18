@@ -1,17 +1,23 @@
 pub mod account;
 pub mod activity;
+mod cancellation;
 pub mod commands;
-pub mod donation;
+mod deposit;
 pub mod error;
 pub mod event;
 #[expect(unused)]
 mod file;
 pub mod fund;
+pub mod instrument;
 pub mod jewel;
 pub mod layout;
+mod line;
 pub mod member;
+mod party;
+mod payment;
 pub mod person;
 mod projection;
+mod r#return;
 pub mod service;
 pub mod transaction;
 pub(crate) mod ui;
@@ -98,27 +104,17 @@ pub fn router() -> Router<crate::StateType> {
             "/journal/{id}/person/{person_id}/remove",
             post(commands::remove_member),
         )
-        .route(
-            "/journal/{id}/donation",
-            get(donation::views::donation_list_page),
-        )
-        .route("/journal/{id}/donor", get(donor::views::donor_list_page))
-        .route(
-            "/journal/{id}/createdonor",
-            post(donor::commands::create_donor),
-        )
         .route_layer(login_required!(crate::BackendType, login_url = "/signin"))
 }
 
 use crate::authn::UserId;
 use crate::authority::Authority;
 use crate::id;
-use crate::journal::donation::donor;
-use crate::journal::donation::donor::DonorId;
 use crate::journal::error::JournalError::InvalidJournal;
 use crate::journal::error::JournalResult;
 use crate::journal::file::commands::delete_file;
 use crate::journal::fund::FundId;
+use crate::journal::party::PartyId;
 use crate::journal::service::stream_lock::{
     append_creation_event_in_tx, append_modification_event_in_tx,
 };
@@ -137,6 +133,8 @@ use std::fmt::Formatter;
 use std::str::FromStr;
 use thiserror::Error;
 
+pub type Date = chrono::NaiveDate;
+
 bitflags! {
     #[derive(Hash, Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Permissions: i32 {
@@ -150,6 +148,11 @@ bitflags! {
         const OWNER = 1 << 7;
         const ADD_DONOR = 1 << 8;
         const ADD_DONATION = 1 << 9;
+        const CREATE_PARTY = 1 << 10;
+        const CREATE_DEPOSIT = 1 << 11;
+        const CREATE_PAYMENT = 1 << 12;
+        const CREATE_RETURN = 1 << 13;
+        const CREATE_CANCELLATION = 1 << 14;
     }
 }
 
@@ -236,8 +239,8 @@ impl JournalService {
 
         let event_id = append_creation_event_in_tx(
             &mut tx,
-            JournalDomainEvent::DonorCreated {
-                donor_id: DonorId::from_str("annon")?,
+            JournalDomainEvent::PartyCreated {
+                party_id: PartyId::from_str("annon")?,
                 journal_id,
                 name: Name::try_new("Anonymous".to_string())?,
             },
@@ -264,7 +267,7 @@ impl JournalService {
         let stream_handle = service::stream_lock::get_stream_handle(
             &mut tx,
             journal_id,
-            *journal_id,
+            journal_id,
             StreamType::Journal,
         )
         .await?;

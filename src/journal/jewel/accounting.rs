@@ -1,7 +1,6 @@
 //! Jewel stores bank/fund balance changes, not uniformly signed debits/credits.
 use super::JewelImportError;
 use super::extract::JewelData;
-use super::reconciliation::{add_balance, cents};
 use crate::time::{TimeProvider, Timestamp};
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
@@ -59,7 +58,6 @@ pub struct OpeningBatch {
     pub timestamp: Timestamp,
     pub first_journal_id: i64,
     pub last_journal_id: i64,
-    pub journal_count: usize,
 }
 
 /// Jewel splits opening bank balances and fund allocations across separate records.
@@ -78,9 +76,7 @@ pub fn opening_batches(
             timestamp: journal.date.get_time(),
             first_journal_id: journal_id,
             last_journal_id: journal_id,
-            journal_count: 0,
         });
-        batch.journal_count += 1;
         batch.last_journal_id = journal_id;
         if journal.date < batch.timestamp.0 {
             batch.timestamp = journal.date.get_time();
@@ -123,4 +119,26 @@ pub fn opening_batches(
         }
     }
     Ok(batches)
+}
+
+pub fn cents(amount: f64) -> Result<i64, JewelImportError> {
+    let rounded = (amount * 100.0).round();
+    if !rounded.is_finite() || rounded <= i64::MIN as f64 || rounded >= i64::MAX as f64 {
+        return Err(JewelImportError::InvalidData(
+            "Invalid monetary amount".into(),
+        ));
+    }
+    Ok(rounded as i64)
+}
+
+pub fn add_balance(
+    balances: &mut BTreeMap<i64, i64>,
+    account_id: i64,
+    amount: i64,
+) -> Result<(), JewelImportError> {
+    let balance = balances.entry(account_id).or_default();
+    *balance = balance.checked_add(amount).ok_or_else(|| {
+        JewelImportError::InvalidData("The total amount is too large to import".into())
+    })?;
+    Ok(())
 }

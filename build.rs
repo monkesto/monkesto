@@ -10,7 +10,10 @@ fn main() {
             "src/journal/event/journal.proto",
             "src/name/name.proto",
             "src/journal/transaction/memo/memo.proto",
-            "src/journal/donation/donation_entry/donation_entry.proto",
+            "src/journal/instrument/instrument.proto",
+            "src/journal/line/line.proto",
+            "src/journal/deposit/deposit.proto",
+            "src/journal/return/return.proto",
         ],
         &["src"],
     )

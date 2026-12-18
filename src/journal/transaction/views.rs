@@ -50,6 +50,14 @@ pub async fn transaction_list_page(
         .into_iter()
         .map(|(item, _, _)| (item.id, item.name.to_string()))
         .collect();
+    let parties: HashMap<_, _> = state
+        .journal_service
+        .list_journal_parties(journal_id, authority)
+        .await?
+        .into_iter()
+        .map(|(id, name)| (id, name.to_string()))
+        .collect();
+
     let (journal, _, _) = state
         .journal_service
         .get_journal(journal_id, authority)
@@ -69,17 +77,24 @@ pub async fn transaction_list_page(
                 fund_id,
                 ..
             } => (
-                activities
-                    .get(&activity_id)
+                funds
+                    .get(&fund_id)
                     .cloned()
                     .unwrap_or_else(|| "Unknown activity".into()),
                 format!(
-                    "Fund: {}",
-                    funds
-                        .get(&fund_id)
+                    "Activity: {}",
+                    activities
+                        .get(&activity_id)
                         .map(String::as_str)
                         .unwrap_or("Unknown fund")
                 ),
+            ),
+            EntryKind::Party { party_id } => (
+                parties
+                    .get(&party_id)
+                    .cloned()
+                    .unwrap_or_else(|| "Unknown party".to_string()),
+                "Party".into(),
             ),
         }
     };
@@ -138,7 +153,7 @@ pub async fn transaction_list_page(
                                         caption class="sr-only" { "Transaction entries" }
                                         thead class="bg-gray-50 dark:bg-gray-900/40" {
                                             tr {
-                                                th scope="col" class=(ui::TH) { "Account / activity" }
+                                                th scope="col" class=(ui::TH) { "Account / fund / party" }
                                                 th scope="col" class="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400" { "Debit" }
                                                 th scope="col" class="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400" { "Credit" }
                                             }

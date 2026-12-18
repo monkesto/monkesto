@@ -70,13 +70,14 @@ BEGIN
                     IF entry.account_id IS NOT NULL THEN
                         UPDATE accounts SET balance = balance + balance_delta
                         WHERE journal_id = p_journal_id AND id = entry.account_id;
-                    ELSE
-                        UPDATE funds SET balance = balance - balance_delta
+                    END IF;
+                    IF entry.fund_id IS NOT NULL THEN
+                        UPDATE funds SET balance = balance + balance_delta
                         WHERE journal_id = p_journal_id AND id = entry.fund_id;
                         IF NOT FOUND THEN
                             RAISE EXCEPTION 'journal % event %: missing fund %', p_journal_id, e.event_id, entry.fund_id;
                         END IF;
-                        UPDATE activities SET balance = balance + balance_delta
+                        UPDATE activities SET balance = balance - balance_delta
                         WHERE journal_id = p_journal_id AND id = entry.activity_id;
                     END IF;
                     IF NOT FOUND THEN
@@ -98,42 +99,8 @@ BEGIN
                 INSERT INTO activities (id, journal_id, name, balance, activity_kind)
                 VALUES (e.id, p_journal_id, e.name, 0, e.activity_kind)
                 ON CONFLICT DO NOTHING;
-            WHEN 'DonorCreated' THEN
-                INSERT INTO donors (id, journal_id, name, total_donated)
-                VALUES (e.id, p_journal_id, e.name, 0)
-                ON CONFLICT DO NOTHING;
-            WHEN 'DonationCreated' THEN
-                INSERT INTO donations (id, journal_id, deposit_account_id, donation_total, entries)
-                VALUES (e.id, p_journal_id, e.account_id, e.amount, decode(e.entries, 'hex'))
-                ON CONFLICT DO NOTHING;
-                CONTINUE WHEN NOT FOUND;
-
-                FOR entry IN
-                    SELECT *
-                    FROM jsonb_to_recordset(e.balance_entries) AS fields (
-                        donor_id TEXT, fund_id TEXT, amount BIGINT
-                    )
-                LOOP
-                    UPDATE donors SET total_donated = total_donated + entry.amount
-                    WHERE journal_id = p_journal_id AND id = entry.donor_id;
-                    IF NOT FOUND THEN
-                        RAISE EXCEPTION 'journal % event %: missing donor %', p_journal_id, e.event_id, entry.donor_id;
-                    END IF;
-                    UPDATE funds SET balance = balance + entry.amount
-                    WHERE journal_id = p_journal_id AND id = entry.fund_id;
-                    IF NOT FOUND THEN
-                        RAISE EXCEPTION 'journal % event %: missing fund %', p_journal_id, e.event_id, entry.fund_id;
-                    END IF;
-                END LOOP;
-
-                UPDATE accounts SET balance = balance + e.amount
-                WHERE journal_id = p_journal_id AND id = e.account_id;
-                IF NOT FOUND THEN
-                    RAISE EXCEPTION 'journal % event %: missing account %', p_journal_id, e.event_id, e.account_id;
-                END IF;
-            ELSE
-                RAISE EXCEPTION 'journal % event %: unknown projection kind %',
-                    p_journal_id, e.event_id, e.kind;
+            WHEN 'Unused' THEN
+                NULL;
         END CASE;
     END LOOP;
 

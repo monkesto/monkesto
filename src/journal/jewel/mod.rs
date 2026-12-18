@@ -5,7 +5,6 @@ pub mod commands;
 mod conversion;
 pub mod extract;
 pub(crate) mod jobs;
-mod reconciliation;
 pub mod views;
 
 use crate::authn::get_user;
@@ -53,10 +52,8 @@ pub enum JewelImportError {
     MissingJournalEntries(i64),
     #[error("missing account with id {0}")]
     MissingAccount(i64),
-    #[error("missing offering with id {0}")]
-    MissingOffering(i64),
-    #[error("missing donor with the id {0}")]
-    MissingDonor(i64),
+    #[error("missing vendor with id {0}")]
+    MissingVendor(i64),
     #[error("{0}")]
     InvalidData(String),
     #[error("This file has already been imported into this journal")]
@@ -87,13 +84,7 @@ impl IntoResponse for JewelImportError {
             MissingAccount(_) => {
                 (StatusCode::BAD_REQUEST, "one or more accounts is missing").into_response()
             }
-            MissingOffering(_) => {
-                (StatusCode::BAD_REQUEST, "one or more offerings is missing").into_response()
-            }
-
-            MissingDonor(_) => {
-                (StatusCode::BAD_REQUEST, "one or more donors is missing").into_response()
-            }
+            MissingVendor(_) => (StatusCode::BAD_REQUEST, self.to_string()).into_response(),
             InvalidData(message) => (StatusCode::BAD_REQUEST, message).into_response(),
             AlreadyImported => (StatusCode::CONFLICT, self.to_string()).into_response(),
         }

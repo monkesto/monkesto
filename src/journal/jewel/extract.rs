@@ -109,7 +109,7 @@ pub struct JewelOffering {
 #[sqlx(rename_all = "PascalCase")]
 pub struct JewelContribution {
     #[sqlx(rename = "ContribID")]
-    contribution_id: i64,
+    pub(super) contribution_id: i64,
 
     #[sqlx(rename = "EnvID")]
     pub envelope_id: i64,
@@ -150,7 +150,6 @@ pub struct JewelEnvelope {
     pub check_reversed: bool,
 }
 
-#[expect(unused)]
 #[derive(Clone, Debug, FromRow)]
 #[sqlx(rename_all = "PascalCase")]
 pub struct JewelJournal {
@@ -199,7 +198,7 @@ pub struct JewelAllocation {
 #[sqlx(rename_all = "PascalCase")]
 pub struct JewelJournalItem {
     #[sqlx(rename = "JournalItemID")]
-    journal_item_id: i64,
+    pub(super) journal_item_id: i64,
 
     #[sqlx(rename = "JournalID")]
     pub journal_id: i64,
@@ -208,7 +207,7 @@ pub struct JewelJournalItem {
     pub account_id: i64,
 
     /// Signed bank/fund balance change, stored as floating-point money.
-    /// Positive bank amounts are debits; positive fund amounts are credits.
+    /// Positive amounts increase the bank or fund balance.
     pub amount: f64,
 }
 
@@ -273,8 +272,6 @@ pub struct JewelData {
     /// (offering_id, envelopes)
     pub envelopes: HashMap<i64, Vec<JewelEnvelope>>,
     pub journals: BTreeMap<i64, JewelJournal>,
-    /// (journal_id, offering_id)
-    pub offering_journals: HashMap<i64, i64>,
     /// (journal_id, journal_items)
     pub journal_entries: BTreeMap<i64, Vec<JewelJournalItem>>,
     /// (account_id, allocation)
@@ -342,8 +339,6 @@ pub async fn jewel_extract(
     .map(|name: JewelName| (name.name_id, name))
     .collect();
 
-    let mut offering_journals = HashMap::new();
-
     let offerings: BTreeMap<i64, JewelOffering> = sqlx::query_as(
         r#"
         SELECT OfferingID,
@@ -358,10 +353,7 @@ pub async fn jewel_extract(
     .fetch_all(&mut *conn)
     .await?
     .into_iter()
-    .map(|offering: JewelOffering| {
-        offering_journals.insert(offering.deposit_journal_id, offering.offering_id);
-        (offering.offering_id, offering)
-    })
+    .map(|offering: JewelOffering| (offering.offering_id, offering))
     .collect();
 
     let mut contributions: HashMap<i64, Vec<JewelContribution>> = HashMap::new();
@@ -432,7 +424,14 @@ pub async fn jewel_extract(
     .fetch_all(&mut *conn)
     .await?
     .into_iter()
-    .map(|journal: JewelJournal| (journal.journal_id, journal))
+    .map(|journal: JewelJournal| {
+        if let Some(vendor_id) = journal.vendor_id
+            && let Some(name) = names.get_mut(&vendor_id)
+        {
+            name.active = true;
+        }
+        (journal.journal_id, journal)
+    })
     .collect();
 
     let mut journal_entries: BTreeMap<i64, Vec<JewelJournalItem>> = BTreeMap::new();
@@ -879,7 +878,6 @@ pub async fn jewel_extract(
         offerings,
         contributions,
         envelopes,
-        offering_journals,
         journals,
         journal_entries,
         allocations,

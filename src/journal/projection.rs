@@ -1,7 +1,6 @@
 use crate::journal::service::{EventId, JournalService};
 use crate::journal::transaction::entry::EntryKind;
 use crate::journal::{JournalDomainEvent, JournalId};
-use crate::proto::journal::donation::donation_entry::donation_entry::ProtoDonationEntries;
 use crate::proto::journal::transaction::entry::entry::ProtoTransactionEntries;
 use axum_login::tracing::error;
 use prost::Message;
@@ -255,7 +254,7 @@ fn projection_record(event_id: EventId, event: JournalDomainEvent) -> Value {
         }),
         AccountRenamed {
             account_id,
-            new_name,
+            name: new_name,
             ..
         } => json!({
             "event_id": event_id, "kind": "AccountRenamed", "id": account_id.as_str(),
@@ -273,7 +272,7 @@ fn projection_record(event_id: EventId, event: JournalDomainEvent) -> Value {
         } => {
             let balance_entries: Vec<_> = entries
                 .iter()
-                .map(|entry| {
+                .filter_map(|entry| {
                     let (account, activity, fund) = match &entry.entry_kind {
                         EntryKind::Account { account_id } => {
                             (Some(account_id.as_str()), None, None)
@@ -283,11 +282,12 @@ fn projection_record(event_id: EventId, event: JournalDomainEvent) -> Value {
                             fund_id,
                             ..
                         } => (None, Some(activity_id.as_str()), Some(fund_id.as_str())),
+                        EntryKind::Party { .. } => return None,
                     };
-                    json!({
+                    Some(json!({
                         "amount": entry.amount, "entry_side": entry.entry_side as i16,
                         "account_id": account, "activity_id": activity, "fund_id": fund
-                    })
+                    }))
                 })
                 .collect();
             json!({
@@ -324,31 +324,11 @@ fn projection_record(event_id: EventId, event: JournalDomainEvent) -> Value {
             "event_id": event_id, "kind": "ActivityCreated", "id": activity_id.as_str(),
             "name": activity_name.as_ref(), "activity_kind": activity_kind as i16
         }),
-        DonorCreated { donor_id, name, .. } => json!({
-            "event_id": event_id, "kind": "DonorCreated", "id": donor_id.as_str(),
-            "name": name.as_ref()
-        }),
-        DonationCreated {
-            donation_id,
-            deposit_account_id,
-            donation_total,
-            entries,
-            ..
-        } => {
-            let balance_entries: Vec<_> = entries
-                .iter()
-                .map(|entry| {
-                    json!({
-                        "fund_id": entry.fund_id.as_str(), "donor_id": entry.donor_id.as_str(),
-                        "amount": entry.amount()
-                    })
-                })
-                .collect();
+
+        // TODO(Gabriel) this projection setup is temporary, so I'm skipping the party/deposit/payment events here
+        _ => {
             json!({
-                "event_id": event_id, "kind": "DonationCreated", "id": donation_id.as_str(),
-                "account_id": deposit_account_id.as_str(), "amount": donation_total,
-                "entries": hex::encode(ProtoDonationEntries::from(entries).encode_to_vec()),
-                "balance_entries": balance_entries
+                "event_id": event_id, "kind": "Unused"
             })
         }
     }
