@@ -18,7 +18,7 @@ use crate::journal::transaction::{FinancialPeriod, TransactionId};
 use crate::journal::{Date, JournalId, Permissions};
 use crate::name::Name;
 use crate::proto::DecodeError;
-use crate::proto::DecodeError::FieldRequired;
+use crate::proto::DecodeError::EnumRequired;
 use crate::proto::journal::event::journal_event::ProtoJournalDomainEvent;
 use crate::proto::journal::event::journal_event::proto_journal_domain_event::{
     JournalDomainEventType, ProtoAccountCreated, ProtoAccountDeleted, ProtoAccountRenamed,
@@ -437,13 +437,13 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 owner,
                 name,
             } => JournalDomainEventType::JournalCreated(ProtoJournalCreated {
-                journal_id: Some(journal_id.into()),
-                owner_id: Some(owner.into()),
+                journal_id: journal_id.into(),
+                owner_id: owner.into(),
                 name: name.to_string(),
             }),
             JournalDomainEvent::JournalDeleted { journal_id } => {
                 JournalDomainEventType::JournalDeleted(ProtoJournalDeleted {
-                    journal_id: Some(journal_id.into()),
+                    journal_id: journal_id.into(),
                 })
             }
             JournalDomainEvent::MemberAdded {
@@ -451,8 +451,8 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 user_id,
                 permissions,
             } => JournalDomainEventType::MemberAdded(ProtoMemberAdded {
-                journal_id: Some(journal_id.into()),
-                user_id: Some(user_id.into()),
+                journal_id: journal_id.into(),
+                user_id: user_id.into(),
                 permissions: permissions.bits(),
             }),
             JournalDomainEvent::MemberPermissionsUpdated {
@@ -460,16 +460,16 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 user_id,
                 permissions,
             } => JournalDomainEventType::MemberPermissionsUpdated(ProtoMemberPermissionsUpdated {
-                journal_id: Some(journal_id.into()),
-                user_id: Some(user_id.into()),
+                journal_id: journal_id.into(),
+                user_id: user_id.into(),
                 permissions: permissions.bits(),
             }),
             JournalDomainEvent::MemberRemoved {
                 journal_id,
                 user_id,
             } => JournalDomainEventType::MemberRemoved(ProtoMemberRemoved {
-                journal_id: Some(journal_id.into()),
-                user_id: Some(user_id.into()),
+                journal_id: journal_id.into(),
+                user_id: user_id.into(),
             }),
             JournalDomainEvent::AccountCreated {
                 account_id,
@@ -477,8 +477,8 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 name,
                 account_type,
             } => JournalDomainEventType::AccountCreated(ProtoAccountCreated {
-                account_id: Some(account_id.into()),
-                journal_id: Some(journal_id.into()),
+                account_id: account_id.into(),
+                journal_id: journal_id.into(),
                 name: name.to_string(),
                 account_type: account_type as i32,
             }),
@@ -487,24 +487,24 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 journal_id,
                 name: new_name,
             } => JournalDomainEventType::AccountRenamed(ProtoAccountRenamed {
-                account_id: Some(account_id.into()),
-                journal_id: Some(journal_id.into()),
+                account_id: account_id.into(),
+                journal_id: journal_id.into(),
                 new_name: new_name.to_string(),
             }),
             JournalDomainEvent::AccountDeleted {
                 account_id,
                 journal_id,
             } => JournalDomainEventType::AccountDeleted(ProtoAccountDeleted {
-                account_id: Some(account_id.into()),
-                journal_id: Some(journal_id.into()),
+                account_id: account_id.into(),
+                journal_id: journal_id.into(),
             }),
             JournalDomainEvent::FundCreated {
                 fund_id,
                 journal_id,
                 fund_name,
             } => JournalDomainEventType::FundCreated(ProtoFundCreated {
-                fund_id: Some(fund_id.into()),
-                journal_id: Some(journal_id.into()),
+                fund_id: fund_id.into(),
+                journal_id: journal_id.into(),
                 fund_name: fund_name.to_string(),
             }),
             JournalDomainEvent::TransactionCreated {
@@ -514,11 +514,11 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 entries,
                 memo,
             } => JournalDomainEventType::TransactionCreated(ProtoTransactionCreated {
-                transaction_id: Some(transaction_id.into()),
-                journal_id: Some(journal_id.into()),
+                transaction_id: transaction_id.into(),
+                journal_id: journal_id.into(),
                 financial_period: period as i32,
                 memo: memo.map(|memo| memo.into()),
-                entries: Some(entries.into()),
+                entries: entries.into(),
             }),
             JournalDomainEvent::FileUploaded {
                 file_id,
@@ -526,8 +526,8 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 hash,
                 file_name,
             } => JournalDomainEventType::FileUploaded(ProtoFileUploaded {
-                file_id: Some(file_id.into()),
-                journal_id: Some(journal_id.into()),
+                file_id: file_id.into(),
+                journal_id: journal_id.into(),
                 hash: hash.into(),
                 file_name,
             }),
@@ -537,8 +537,8 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 activity_name,
                 activity_kind,
             } => JournalDomainEventType::ActivityCreated(ProtoActivityCreated {
-                activity_id: Some(activity_id.into()),
-                journal_id: Some(journal_id.into()),
+                activity_id: activity_id.into(),
+                journal_id: journal_id.into(),
                 activity_name: activity_name.to_string(),
                 activity_kind: activity_kind as i32,
             }),
@@ -546,8 +546,8 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 file_id,
                 journal_id,
             } => JournalDomainEventType::FileDeleted(ProtoFileDeleted {
-                file_id: Some(file_id.into()),
-                journal_id: Some(journal_id.into()),
+                file_id: file_id.into(),
+                journal_id: journal_id.into(),
             }),
 
             JournalDomainEvent::PartyCreated {
@@ -555,8 +555,8 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 journal_id,
                 name,
             } => JournalDomainEventType::PartyCreated(ProtoPartyCreated {
-                party_id: Some(party_id.into()),
-                journal_id: Some(journal_id.into()),
+                party_id: party_id.into(),
+                journal_id: journal_id.into(),
                 name: name.to_string(),
             }),
             JournalDomainEvent::PartyRenamed {
@@ -564,24 +564,24 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 journal_id,
                 name,
             } => JournalDomainEventType::PartyRenamed(ProtoPartyRenamed {
-                party_id: Some(party_id.into()),
-                journal_id: Some(journal_id.into()),
+                party_id: party_id.into(),
+                journal_id: journal_id.into(),
                 name: name.to_string(),
             }),
             JournalDomainEvent::DepositCreated {
                 deposit_id,
                 journal_id,
             } => JournalDomainEventType::DepositCreated(ProtoDepositCreated {
-                deposit_id: Some(deposit_id.into()),
-                journal_id: Some(journal_id.into()),
+                deposit_id: deposit_id.into(),
+                journal_id: journal_id.into(),
             }),
             JournalDomainEvent::DepositInstrumentsAdded {
                 deposit_id,
                 journal_id,
                 instruments,
             } => JournalDomainEventType::DepositInstrumentsAdded(ProtoDepositInstrumentsAdded {
-                deposit_id: Some(deposit_id.into()),
-                journal_id: Some(journal_id.into()),
+                deposit_id: deposit_id.into(),
+                journal_id: journal_id.into(),
                 instruments: instruments.into_iter().map(Into::into).collect(),
             }),
             JournalDomainEvent::DepositSourcesAdded {
@@ -589,8 +589,8 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 journal_id,
                 sources,
             } => JournalDomainEventType::DepositSourcesAdded(ProtoDepositSourcesAdded {
-                deposit_id: Some(deposit_id.into()),
-                journal_id: Some(journal_id.into()),
+                deposit_id: deposit_id.into(),
+                journal_id: journal_id.into(),
                 sources: sources.into_iter().map(Into::into).collect(),
             }),
             JournalDomainEvent::DepositInstrumentsModified {
@@ -599,8 +599,8 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 instruments,
             } => JournalDomainEventType::DepositInstrumentsModified(
                 ProtoDepositInstrumentsModified {
-                    deposit_id: Some(deposit_id.into()),
-                    journal_id: Some(journal_id.into()),
+                    deposit_id: deposit_id.into(),
+                    journal_id: journal_id.into(),
                     instruments: instruments.into_iter().map(Into::into).collect(),
                 },
             ),
@@ -609,8 +609,8 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 journal_id,
                 sources,
             } => JournalDomainEventType::DepositSourcesModified(ProtoDepositSourcesModified {
-                deposit_id: Some(deposit_id.into()),
-                journal_id: Some(journal_id.into()),
+                deposit_id: deposit_id.into(),
+                journal_id: journal_id.into(),
                 sources: sources.into_iter().map(Into::into).collect(),
             }),
             JournalDomainEvent::DepositInstrumentsRemoved {
@@ -619,8 +619,8 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 instruments,
             } => {
                 JournalDomainEventType::DepositInstrumentsRemoved(ProtoDepositInstrumentsRemoved {
-                    deposit_id: Some(deposit_id.into()),
-                    journal_id: Some(journal_id.into()),
+                    deposit_id: deposit_id.into(),
+                    journal_id: journal_id.into(),
                     instruments,
                 })
             }
@@ -630,8 +630,8 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 journal_id,
                 sources,
             } => JournalDomainEventType::DepositSourcesRemoved(ProtoDepositSourcesRemoved {
-                deposit_id: Some(deposit_id.into()),
-                journal_id: Some(journal_id.into()),
+                deposit_id: deposit_id.into(),
+                journal_id: journal_id.into(),
                 sources,
             }),
 
@@ -643,10 +643,10 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 date,
                 transaction_version,
             } => JournalDomainEventType::DepositSubmitted(ProtoDepositSubmitted {
-                deposit_id: Some(deposit_id.into()),
-                journal_id: Some(journal_id.into()),
-                transaction_id: Some(transaction_id.into()),
-                account_id: Some(account_id.into()),
+                deposit_id: deposit_id.into(),
+                journal_id: journal_id.into(),
+                transaction_id: transaction_id.into(),
+                account_id: account_id.into(),
                 date: date.to_epoch_days(),
                 transaction_version,
             }),
@@ -661,14 +661,14 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 transaction_id,
                 transaction_version,
             } => JournalDomainEventType::PaymentCreated(ProtoPaymentCreated {
-                payment_id: Some(payment_id.into()),
-                journal_id: Some(journal_id.into()),
-                account_id: Some(account_id.into()),
-                payee: Some(payee.into()),
-                instrument: Some(instrument.into()),
+                payment_id: payment_id.into(),
+                journal_id: journal_id.into(),
+                account_id: account_id.into(),
+                payee: payee.into(),
+                instrument: instrument.into(),
                 lines: lines.into_iter().map(Into::into).collect(),
                 date: date.to_epoch_days(),
-                transaction_id: Some(transaction_id.into()),
+                transaction_id: transaction_id.into(),
                 transaction_version,
             }),
             JournalDomainEvent::ReturnCreated {
@@ -680,13 +680,13 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 date,
                 transaction_id,
             } => JournalDomainEventType::ReturnCreated(ProtoReturnCreated {
-                return_id: Some(return_id.into()),
-                journal_id: Some(journal_id.into()),
-                deposit_id: Some(deposit_id.into()),
-                instrument: Some(instrument.into()),
+                return_id: return_id.into(),
+                journal_id: journal_id.into(),
+                deposit_id: deposit_id.into(),
+                instrument: instrument.into(),
                 sources: sources.into_iter().map(Into::into).collect(),
                 date: date.to_epoch_days(),
-                transaction_id: Some(transaction_id.into()),
+                transaction_id: transaction_id.into(),
             }),
             JournalDomainEvent::CancellationCreated {
                 cancellation_id,
@@ -696,12 +696,12 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 lines,
                 transaction_id,
             } => JournalDomainEventType::CancellationCreated(ProtoCancellationCreated {
-                cancellation_id: Some(cancellation_id.into()),
-                journal_id: Some(journal_id.into()),
+                cancellation_id: cancellation_id.into(),
+                journal_id: journal_id.into(),
                 date: date.to_epoch_days(),
-                payment_id: Some(payment_id.into()),
+                payment_id: payment_id.into(),
                 lines: lines.into_iter().map(Into::into).collect(),
-                transaction_id: Some(transaction_id.into()),
+                transaction_id: transaction_id.into(),
             }),
             JournalDomainEvent::TransactionEntriesModified {
                 transaction_id,
@@ -709,9 +709,9 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 entries,
             } => JournalDomainEventType::TransactionEntriesModified(
                 ProtoTransactionEntriesModified {
-                    transaction_id: Some(transaction_id.into()),
-                    journal_id: Some(journal_id.into()),
-                    entries: Some(entries.into()),
+                    transaction_id: transaction_id.into(),
+                    journal_id: journal_id.into(),
+                    entries: entries.into(),
                 },
             ),
         };
@@ -726,7 +726,7 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
     type Error = DecodeError;
 
     fn try_from(event: ProtoJournalDomainEvent) -> Result<Self, Self::Error> {
-        let event = match event.journal_domain_event_type.ok_or(FieldRequired)? {
+        let event = match event.journal_domain_event_type.ok_or(EnumRequired)? {
             JournalDomainEventType::JournalCreated(ev) => JournalDomainEvent::JournalCreated {
                 journal_id: ev.journal_id.try_into()?,
                 owner: ev.owner_id.try_into()?,

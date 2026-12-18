@@ -1,0 +1,40 @@
+name: Discord notifications
+
+on:
+  push:
+    branches: [main]
+  pull_request_target:
+    types: [synchronize]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      (github.event_name == 'push' && !github.event.deleted) ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.pull_request.user.type == 'User')
+    runs-on: ubuntu-latest
+    env:
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+    steps:
+      - name: Forward main push to Discord
+        if: github.event_name == 'push'
+        run: |
+          curl --fail --silent --show-error \
+            -H 'Content-Type: application/json' \
+            -H 'X-GitHub-Event: push' \
+            --data-binary @"$GITHUB_EVENT_PATH" \
+            "$DISCORD_WEBHOOK_URL/github"
+
+      - name: Announce updated pull request
+        if: github.event_name == 'pull_request_target'
+        run: |
+          jq '{
+            content: "\(.sender.login) pushed to PR #\(.number) in \(.repository.full_name): <\(.pull_request.html_url)/files>",
+            allowed_mentions: {parse: []}
+          }' "$GITHUB_EVENT_PATH" |
+            curl --fail --silent --show-error \
+              -H 'Content-Type: application/json' \
+              --data-binary @- \
+              "$DISCORD_WEBHOOK_URL"

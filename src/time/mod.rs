@@ -37,7 +37,6 @@ where
 }
 
 use crate::proto::DecodeError;
-use crate::proto::DecodeError::FieldRequired;
 use crate::proto::time::timestamp::ProtoTimestamp;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -113,13 +112,5 @@ impl TryFrom<ProtoTimestamp> for Timestamp {
             DateTime::from_timestamp_millis(proto_timestamp.unix_millis)
                 .ok_or(DecodeError::Deserialize)?,
         ))
-    }
-}
-
-impl TryFrom<Option<ProtoTimestamp>> for Timestamp {
-    type Error = DecodeError;
-
-    fn try_from(proto_timestamp: Option<ProtoTimestamp>) -> Result<Self, Self::Error> {
-        proto_timestamp.ok_or(FieldRequired)?.try_into()
     }
 }

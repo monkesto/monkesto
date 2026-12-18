@@ -1,0 +1,26 @@
+syntax = "proto3";
+package monkesto.organization;
+import "google/protobuf/timestamp.proto";
+import "monkesto/authority/authority.proto";
+message OrganizationEvent {
+  string organization_id = 1;
+  google.protobuf.Timestamp timestamp = 2;
+  monkesto.authority.Authority authority = 3;
+  message Created { string name = 1; }
+  message Deleted {}
+  message InvitedById { string invite_id = 1; string invitee_id = 2; string role = 3; }
+  message InvitedByEmail { string invite_id = 1; string invitee_email = 2; string role = 3; }
+  message InvitationEnded { string invite_id = 1; }
+  message MemberAdded { string member_id = 1; string role = 2; string email = 3; }
+  message MemberRemoved { string member_id = 1; }
+  oneof change {
+    Created created = 4;
+    Deleted deleted = 5;
+    InvitedById user_invited_by_id = 6;
+    InvitedByEmail user_invited_by_email = 7;
+    InvitationEnded invitation_accepted = 8;
+    InvitationEnded invitation_revoked = 9;
+    MemberAdded member_added = 10;
+    MemberRemoved member_removed = 11;
+  }
+}

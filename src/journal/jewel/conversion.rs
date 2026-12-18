@@ -146,7 +146,7 @@ impl EventBuilder {
             if amount == 0 {
                 continue;
             }
-            // Projection applies credit as an increase to accounts and debit as an increase to funds.
+            // The projection increases account and fund balances for credits.
             let (entry_kind, signed_amount) = if let Some(&account_id) = self.accounts.get(&account)
             {
                 difference += i128::from(amount);
@@ -915,6 +915,9 @@ mod tests {
     };
     use super::*;
 
+    use crate::proto::journal::event::journal_event::ProtoJournalDomainEvent;
+    use prost::Message;
+
     #[test]
     fn import_keeps_journal_postings_across_deposits_returns_and_vendor_payments() {
         let date = Utc::now();
@@ -1055,6 +1058,13 @@ mod tests {
         let mut bank_movements = BTreeMap::new();
         let mut fund_movements = BTreeMap::new();
         for event in import.events {
+            let bytes = ProtoJournalDomainEvent::from(event.payload.clone()).encode_to_vec();
+            let message = ProtoJournalDomainEvent::decode(bytes.as_slice())
+                .expect("decode generated journal event");
+            let decoded =
+                JournalDomainEvent::try_from(message).expect("decode journal event fields");
+            assert_eq!(decoded, event.payload);
+
             if let JournalDomainEvent::TransactionCreated {
                 entries,
                 memo: Some(memo),
@@ -1074,7 +1084,7 @@ mod tests {
                             *bank_movements.entry(key).or_default() += projected
                         }
                         EntryKind::Activity { .. } => {
-                            *fund_movements.entry(key).or_default() -= projected
+                            *fund_movements.entry(key).or_default() += projected
                         }
                         EntryKind::Party { .. } => {}
                     }

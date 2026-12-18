@@ -7,9 +7,11 @@ mod signin;
 mod signout;
 mod signup;
 mod store;
+pub(crate) mod stream;
 pub mod user;
 
 use crate::id::Ident;
+use std::collections::HashSet;
 
 use crate::authn::error::{AuthnError, UserError, UserResult};
 use crate::authn::event::AuthnEvent;
@@ -21,12 +23,13 @@ use crate::email::Email;
 use crate::event_id::GetEventId;
 use crate::proto::authn::event::authn::ProtoAuthnEvent;
 use crate::time::Timestamp;
-use crate::{id, shutdown};
+use crate::{AppState, id, shutdown};
 use async_trait::async_trait;
 use axum::Router;
 use axum::extract::Extension;
 use axum::routing::get;
 use axum::routing::post;
+use axum_login::tracing::error;
 use axum_login::tracing::log::{Level, log};
 use axum_login::{AuthnBackend, login_required, tracing};
 use disintegrate::serde::prost::Prost;
@@ -42,7 +45,7 @@ use resend_rs::Resend;
 use resend_rs::types::CreateEmailBaseOptions;
 use sqlx::PgPool;
 use std::env;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 pub use store::AuthnEventStore;
 use thiserror::Error;
@@ -53,41 +56,69 @@ use webauthn_rs::prelude::{CredentialID, Url, Uuid};
 
 pub type AuthSession = axum_login::AuthSession<AuthnService>;
 
+pub(crate) static ADMINS: LazyLock<HashSet<Email>> = LazyLock::new(|| {
+    let admins_string = env::var("ADMINS").unwrap_or_else(|_| "".to_string());
+    let mut admins = HashSet::new();
+
+    for admin in admins_string
+        .split(',')
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+    {
+        match Email::try_new(admin) {
+            Ok(email) => _ = admins.insert(email),
+            Err(e) => error!("failed to parse '{admin}' as an admin email: {e}"),
+        }
+    }
+
+    admins
+});
+
 #[derive(Clone)]
-pub enum EmailVerifier {
+pub enum EmailService {
     Email {
         resend_client: Resend,
         resend_email: String,
+        site_addr: String,
     },
     Log,
     None,
 }
 
-impl EmailVerifier {
-    pub fn new() -> EmailVerifier {
+impl EmailService {
+    pub fn new() -> EmailService {
         let resend_email = env::var("RESEND_EMAIL").expect(
             "Monkesto requires the RESEND_EMAIL var to be set. See the README for further info",
         );
 
         if resend_email == "LOG" {
-            return EmailVerifier::Log;
+            return EmailService::Log;
         } else if resend_email == "NONE" {
-            return EmailVerifier::None;
+            return EmailService::None;
         }
 
         let api_key = env::var("RESEND_API_KEY").expect(
             "The RESEND_API_KEY environment variable must be set. See the README for further info",
         );
+
+        let site_addr = env::var("RAILWAY_PUBLIC_DOMAIN")
+            .ok()
+            .map(|f| format!("https://{}", f))
+            .unwrap_or_else(|| {
+                env::var("BASE_URL").unwrap_or_else(|_| "http://localhost:3000".to_string())
+            });
+
         let resend_client = Resend::new(api_key.as_str());
 
-        EmailVerifier::Email {
+        EmailService::Email {
             resend_client,
             resend_email,
+            site_addr,
         }
     }
 
     pub fn verification_required(&self) -> bool {
-        !matches!(self, EmailVerifier::None)
+        !matches!(self, EmailService::None)
     }
 }
 
@@ -123,7 +154,7 @@ pub struct AuthnService {
     projection_pool: PgPool,
     decision_maker: PgAuthnDecisionMaker,
     current_event: watch::Sender<PgEventId>,
-    email_verifier: EmailVerifier,
+    email_service: EmailService,
 }
 
 impl AuthnService {
@@ -185,16 +216,16 @@ impl AuthnService {
             projection_pool: pool,
             decision_maker,
             current_event: sender,
-            email_verifier: EmailVerifier::new(),
+            email_service: EmailService::new(),
         })
     }
 
     pub async fn send_user_verification_code(
         &self,
         email: &Email,
-        email_verifier: &EmailVerifier,
+        email_verifier: &EmailService,
     ) -> Result<(), UserError> {
-        if matches!(email_verifier, EmailVerifier::None) {
+        if matches!(email_verifier, EmailService::None) {
             log!(
                 Level::Warn,
                 "send_user_verification_code called with no email verifier"
@@ -215,9 +246,10 @@ impl AuthnService {
             .await?;
 
         match email_verifier {
-            EmailVerifier::Email {
+            EmailService::Email {
                 resend_client,
                 resend_email,
+                ..
             } => {
                 let to = [email.as_ref()];
                 let subject = "Monkesto: Your sign-in code";
@@ -242,10 +274,10 @@ impl AuthnService {
                     .with_html(email_html.as_str());
                 resend_client.emails.send(email).await?;
             }
-            EmailVerifier::Log => {
+            EmailService::Log => {
                 log!(Level::Info, "verification code for {}: {}", email, code);
             }
-            EmailVerifier::None => {
+            EmailService::None => {
                 // unreachable
             }
         }
@@ -357,7 +389,6 @@ impl AuthnService {
         Ok(passkeys)
     }
 
-    #[expect(unused)]
     pub async fn email_exists(&self, email: &Email) -> UserResult<bool> {
         Ok(sqlx::query_scalar!(
             r#"
@@ -586,7 +617,7 @@ pub fn get_user(session: AuthSession) -> Result<UserState, UserError> {
     session.user.ok_or(UserError::SessionNotFound)
 }
 
-fn handle_event_listener_retry(
+pub(crate) fn handle_event_listener_retry(
     error: PgEventListenerError<sqlx::Error>,
     _attempts: usize,
 ) -> RetryAction {
@@ -594,9 +625,7 @@ fn handle_event_listener_retry(
     RetryAction::Abort
 }
 
-pub fn router<S: Clone + Send + Sync + 'static>(
-    authn_service: AuthnService,
-) -> Result<Router<S>, AuthConfigError> {
+pub fn router(authn_service: AuthnService) -> Result<Router<AppState>, AuthConfigError> {
     // Get base URL from environment variable, defaulting to localhost:3000
     let base_url = env::var("RAILWAY_PUBLIC_DOMAIN")
         .ok()

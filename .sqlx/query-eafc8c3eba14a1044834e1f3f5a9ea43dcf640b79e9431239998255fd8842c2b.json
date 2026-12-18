@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM pending_direct_email_organization_invitations WHERE organization_id = $1 AND invite_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eafc8c3eba14a1044834e1f3f5a9ea43dcf640b79e9431239998255fd8842c2b"
+}

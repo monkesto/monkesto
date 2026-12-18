@@ -1,5 +1,4 @@
 use crate::proto::DecodeError;
-use crate::proto::DecodeError::FieldRequired;
 use crate::proto::journal::instrument::instrument::proto_instrument_kind::{
     CardInstrumentKind, CheckInstrumentKind, ElectronicInstrumentKind, ProtoInstrumentKindKind,
 };
@@ -39,7 +38,10 @@ impl TryFrom<ProtoInstrumentKind> for InstrumentKind {
     type Error = DecodeError;
 
     fn try_from(kind: ProtoInstrumentKind) -> Result<Self, Self::Error> {
-        let kind = match kind.proto_instrument_kind_kind.ok_or(FieldRequired)? {
+        let kind = match kind
+            .proto_instrument_kind_kind
+            .ok_or(DecodeError::EnumRequired)?
+        {
             ProtoInstrumentKindKind::Cash(_) => InstrumentKind::Cash,
             ProtoInstrumentKindKind::Check(c) => InstrumentKind::Check { number: c.number },
             ProtoInstrumentKindKind::Card(c) => InstrumentKind::Card {
@@ -65,7 +67,7 @@ impl From<Instrument> for ProtoInstrument {
     fn from(instrument: Instrument) -> Self {
         ProtoInstrument {
             id: instrument.id,
-            kind: Some(instrument.kind.into()),
+            kind: instrument.kind.into(),
             amount: instrument.amount,
         }
     }
@@ -76,16 +78,8 @@ impl TryFrom<ProtoInstrument> for Instrument {
     fn try_from(instrument: ProtoInstrument) -> Result<Self, Self::Error> {
         Ok(Instrument {
             id: instrument.id,
-            kind: instrument.kind.ok_or(FieldRequired)?.try_into()?,
+            kind: instrument.kind.try_into()?,
             amount: instrument.amount,
         })
-    }
-}
-
-impl TryFrom<Option<ProtoInstrument>> for Instrument {
-    type Error = DecodeError;
-
-    fn try_from(instrument: Option<ProtoInstrument>) -> Result<Self, Self::Error> {
-        instrument.ok_or(FieldRequired)?.try_into()
     }
 }

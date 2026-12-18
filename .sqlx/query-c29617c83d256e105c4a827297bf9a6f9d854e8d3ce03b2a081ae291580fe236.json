@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO pending_direct_email_organization_invitations (organization_id, invite_id, invitee_email) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c29617c83d256e105c4a827297bf9a6f9d854e8d3ce03b2a081ae291580fe236"
+}

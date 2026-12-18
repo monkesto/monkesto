@@ -1,0 +1,21 @@
+{
+  "name": "monkesto",
+  "private": true,
+  "scripts": {
+    "generate:expense": "node -e \"require('node:fs').mkdirSync('target/proto', { recursive: true })\" && protoc -I proto --es_out=target/proto --es_opt=target=ts proto/monkesto/authority/authority.proto proto/monkesto/expense/expense.proto",
+    "build:expense": "npm run generate:expense && npm run generate:organizations && tsc --noEmit && esbuild src/expense/view/client.tsx --bundle --platform=browser --target=es2022 --minify --outfile=target/site/expense/client.js",
+    "generate:organizations": "node -e \"require('node:fs').mkdirSync('target/proto', { recursive: true })\" && protoc -I proto --es_out=target/proto --es_opt=target=ts proto/monkesto/authority/authority.proto proto/monkesto/organization/organization.proto",
+    "build:organizations": "npm run generate:expense && npm run generate:organizations && tsc --noEmit && esbuild src/organization/view/client.tsx --bundle --platform=browser --target=es2022 --minify --outfile=target/site/organization/client.js",
+    "build": "npm run build:expense && npm run build:organizations",
+    "test:expense": "node --test scripts/expense-discovery.test.mjs"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "2.17.0",
+    "@remix-run/component": "1.3.0"
+  },
+  "devDependencies": {
+    "@bufbuild/protoc-gen-es": "2.17.0",
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3"
+  }
+}

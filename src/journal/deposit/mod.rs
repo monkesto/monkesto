@@ -22,7 +22,6 @@ use crate::journal::transaction::{
 };
 use crate::journal::{Date, JournalId, Permissions};
 use crate::proto::DecodeError;
-use crate::proto::DecodeError::FieldRequired;
 use crate::proto::journal::deposit::deposit::{ProtoClaim, ProtoSource};
 use crate::time::Timestamp;
 use axum::http::StatusCode;
@@ -164,14 +163,6 @@ impl From<ProtoClaim> for Claim {
     }
 }
 
-impl TryFrom<Option<ProtoClaim>> for Claim {
-    type Error = DecodeError;
-
-    fn try_from(claim: Option<ProtoClaim>) -> Result<Self, Self::Error> {
-        Ok(claim.ok_or(FieldRequired)?.into())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     pub id: SourceId,
@@ -184,7 +175,7 @@ impl From<Source> for ProtoSource {
     fn from(source: Source) -> Self {
         ProtoSource {
             id: source.id,
-            from: Some(source.from.into()),
+            from: source.from.into(),
             lines: source.lines.into_iter().map(|line| line.into()).collect(),
             claims: source
                 .claims
@@ -209,13 +200,6 @@ impl TryFrom<ProtoSource> for Source {
                 .collect::<Result<_, _>>()?,
             claims: source.claims.into_iter().map(Into::into).collect(),
         })
-    }
-}
-
-impl TryFrom<Option<ProtoSource>> for Source {
-    type Error = DecodeError;
-    fn try_from(source: Option<ProtoSource>) -> Result<Self, Self::Error> {
-        source.ok_or(FieldRequired)?.try_into()
     }
 }
 

@@ -1,11 +1,11 @@
-syntax = "proto3";
+syntax = "proto2";
 
 package proto.journal.line.line;
 
 import "id/ident.proto";
 
 message ProtoLine {
-  int64 amount = 1;
-  id.ident.ProtoIdent fund = 2;
-  id.ident.ProtoIdent activity = 3;
+  required int64 amount = 1;
+  required id.ident.ProtoIdent fund = 2;
+  required id.ident.ProtoIdent activity = 3;
 }

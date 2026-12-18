@@ -53,13 +53,16 @@ pub async fn signout_get() -> Markup {
 pub async fn signout_post(
     mut auth_session: AuthSession,
     _form: Form<HashMap<String, String>>,
-) -> impl IntoResponse {
-    _ = auth_session.logout().await;
+) -> Result<impl IntoResponse, axum::http::StatusCode> {
+    auth_session.logout().await.map_err(|error| {
+        crate::tracing::error!(%error, "failed to sign out");
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    })?;
 
     // Clear any other auth-related session data
     let session = &auth_session.session;
     _ = session.remove_value("identifierless_auth_state").await;
     _ = session.remove_value("reg_state").await;
 
-    Redirect::to("/signin")
+    Ok(Redirect::to("/signin"))
 }

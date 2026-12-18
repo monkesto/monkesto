@@ -13,8 +13,9 @@ use maud::html;
 use maud::{Markup, PreEscaped};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::env;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use webauthn_rs::prelude::PasskeyAuthentication;
 use webauthn_rs::prelude::PublicKeyCredential;
 use webauthn_rs::prelude::Webauthn;
@@ -23,6 +24,8 @@ use webauthn_rs::prelude::Webauthn;
 pub struct SigninQuery {
     next: Option<String>,
 }
+static DEV_LOGINS: LazyLock<bool> =
+    LazyLock::new(|| env::var("DEV_LOGINS").is_ok_and(|val| val.to_lowercase() == "true"));
 
 pub async fn signin_get(
     Extension(webauthn): Extension<Arc<Webauthn>>,
@@ -125,7 +128,7 @@ pub async fn signin_get(
                             p id="flash_message" class="text-center text-sm/6 text-gray-500 dark:text-gray-400" {}
                         }
 
-                        @if !dev_users.is_empty() {
+                        @if *DEV_LOGINS {
                             div class="mt-10 border-t border-gray-200 dark:border-gray-700" {}
                             p style="margin-top: 1rem; margin-bottom: 1rem;" class="text-center text-xs text-gray-400 dark:text-gray-500" {
                                 "Dev Login"
@@ -159,9 +162,9 @@ pub async fn signin_post(
     form: Form<HashMap<String, String>>,
 ) -> Result<impl IntoResponse, AuthnError> {
     let next = form.get("next").cloned();
+    let redirect_to = next.as_deref().unwrap_or("/expense/");
 
-    // TODO(Gabriel): toggle dev login with an env variable
-    if let Some(dev_user_id) = form.get("dev_user_id") {
+    if *DEV_LOGINS && let Some(dev_user_id) = form.get("dev_user_id") {
         let user_id = UserId::from_str(dev_user_id).map_err(UserError::from)?;
 
         let user = authn_service.fetch_user(user_id).await?;
@@ -172,7 +175,6 @@ pub async fn signin_post(
 
         auth_session.login(&user).await.map_err(UserError::from)?;
 
-        let redirect_to = next.as_deref().unwrap_or("/journal");
         return Ok(Redirect::to(redirect_to).into_response());
     }
 
@@ -208,6 +210,5 @@ pub async fn signin_post(
 
     auth_session.login(&user).await.map_err(UserError::from)?;
 
-    let redirect_to = next.as_deref().unwrap_or("/journal");
     Ok(Redirect::to(redirect_to).into_response())
 }

@@ -1,4 +1,4 @@
-syntax = "proto3";
+syntax = "proto2";
 
 package proto.journal.event.journal;
 
@@ -12,184 +12,184 @@ import "journal/return/return.proto";
 
 message ProtoJournalDomainEvent {
   message ProtoJournalCreated {
-    id.ident.ProtoIdent journal_id = 1;
-    id.ident.ProtoIdent owner_id = 2;
-    string name = 3;
+    required id.ident.ProtoIdent journal_id = 1;
+    required id.ident.ProtoIdent owner_id = 2;
+    required string name = 3;
   }
 
   message ProtoJournalDeleted {
-    id.ident.ProtoIdent journal_id = 1;
+    required id.ident.ProtoIdent journal_id = 1;
   }
 
   message ProtoMemberAdded {
-    id.ident.ProtoIdent journal_id = 1;
-    id.ident.ProtoIdent user_id = 2;
-    int32 permissions = 3;
+    required id.ident.ProtoIdent journal_id = 1;
+    required id.ident.ProtoIdent user_id = 2;
+    required int32 permissions = 3;
   }
 
   message ProtoMemberPermissionsUpdated {
-    id.ident.ProtoIdent journal_id = 1;
-    id.ident.ProtoIdent user_id = 2;
-    int32 permissions = 3;
+    required id.ident.ProtoIdent journal_id = 1;
+    required id.ident.ProtoIdent user_id = 2;
+    required int32 permissions = 3;
   }
 
   message ProtoMemberRemoved {
-    id.ident.ProtoIdent journal_id = 1;
-    id.ident.ProtoIdent user_id = 2;
+    required id.ident.ProtoIdent journal_id = 1;
+    required id.ident.ProtoIdent user_id = 2;
   }
 
   message ProtoAccountCreated {
-    id.ident.ProtoIdent account_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    string name = 3;
-    int32 account_type = 4;
+    required id.ident.ProtoIdent account_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    required string name = 3;
+    required int32 account_type = 4;
   }
 
   message ProtoAccountRenamed {
-    id.ident.ProtoIdent account_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    string new_name = 3;
+    required id.ident.ProtoIdent account_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    required string new_name = 3;
   }
 
   message ProtoAccountDeleted {
-    id.ident.ProtoIdent account_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
+    required id.ident.ProtoIdent account_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
   }
 
   message ProtoTransactionCreated {
-    id.ident.ProtoIdent transaction_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    int32 financial_period = 3;
-    transaction.memo.memo.ProtoMemo memo = 4;
-    transaction.entry.entry.ProtoTransactionEntries entries = 5;
+    required id.ident.ProtoIdent transaction_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    required int32 financial_period = 3;
+    optional transaction.memo.memo.ProtoMemo memo = 4;
+    required transaction.entry.entry.ProtoTransactionEntries entries = 5;
   }
 
   message ProtoTransactionEntriesModified {
-    id.ident.ProtoIdent transaction_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    transaction.entry.entry.ProtoTransactionEntries entries = 3;
+    required id.ident.ProtoIdent transaction_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    required transaction.entry.entry.ProtoTransactionEntries entries = 3;
   }
 
   message ProtoFileUploaded {
-    id.ident.ProtoIdent file_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    bytes hash = 3;
-    string file_name = 4;
+    required id.ident.ProtoIdent file_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    required bytes hash = 3;
+    required string file_name = 4;
   }
 
   message ProtoFileDeleted {
-    id.ident.ProtoIdent file_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
+    required id.ident.ProtoIdent file_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
   }
 
   message ProtoActivityCreated {
-    id.ident.ProtoIdent activity_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    string activity_name = 3;
-    int32 activity_kind = 4;
+    required id.ident.ProtoIdent activity_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    required string activity_name = 3;
+    required int32 activity_kind = 4;
   }
 
   message ProtoFundCreated {
-    id.ident.ProtoIdent fund_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    string fund_name = 3;
+    required id.ident.ProtoIdent fund_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    required string fund_name = 3;
   }
 
   message ProtoPartyCreated {
-    id.ident.ProtoIdent party_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    string name = 3;
+    required id.ident.ProtoIdent party_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    required string name = 3;
   }
 
   message ProtoPartyRenamed {
-    id.ident.ProtoIdent party_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    string name = 3;
+    required id.ident.ProtoIdent party_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    required string name = 3;
   }
 
   message ProtoDepositCreated {
-    id.ident.ProtoIdent deposit_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
+    required id.ident.ProtoIdent deposit_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
   }
 
   message ProtoDepositInstrumentsAdded {
-    id.ident.ProtoIdent deposit_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
+    required id.ident.ProtoIdent deposit_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
     repeated instrument.instrument.ProtoInstrument instruments = 3;
   }
 
   message ProtoDepositSourcesAdded {
-    id.ident.ProtoIdent deposit_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
+    required id.ident.ProtoIdent deposit_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
     repeated deposit.deposit.ProtoSource sources = 3;
   }
 
   message ProtoDepositInstrumentsModified {
-    id.ident.ProtoIdent deposit_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
+    required id.ident.ProtoIdent deposit_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
     repeated instrument.instrument.ProtoInstrument instruments = 3;
   }
 
   message ProtoDepositSourcesModified {
-    id.ident.ProtoIdent deposit_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
+    required id.ident.ProtoIdent deposit_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
     repeated deposit.deposit.ProtoSource sources = 3;
   }
 
   message ProtoDepositInstrumentsRemoved {
-    id.ident.ProtoIdent deposit_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    repeated int64 instruments = 3;
+    required id.ident.ProtoIdent deposit_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    repeated int64 instruments = 3 [packed = true];
   }
 
   message ProtoDepositSourcesRemoved {
-    id.ident.ProtoIdent deposit_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    repeated int64 sources = 3;
+    required id.ident.ProtoIdent deposit_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    repeated int64 sources = 3 [packed = true];
   }
 
   message ProtoDepositSubmitted {
-    id.ident.ProtoIdent deposit_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
-    id.ident.ProtoIdent transaction_id = 3;
-    int64 transaction_version = 4;
-    id.ident.ProtoIdent account_id = 5;
+    required id.ident.ProtoIdent deposit_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
+    required id.ident.ProtoIdent transaction_id = 3;
+    required int64 transaction_version = 4;
+    required id.ident.ProtoIdent account_id = 5;
     // epoch days
-    int32 date = 6;
+    required int32 date = 6;
   }
 
   message ProtoPaymentCreated {
-    id.ident.ProtoIdent payment_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
+    required id.ident.ProtoIdent payment_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
     // epoch days
-    int32 date = 3;
-    id.ident.ProtoIdent account_id = 4;
-    id.ident.ProtoIdent payee = 5;
-    instrument.instrument.ProtoInstrument instrument = 6;
+    required int32 date = 3;
+    required id.ident.ProtoIdent account_id = 4;
+    required id.ident.ProtoIdent payee = 5;
+    required instrument.instrument.ProtoInstrument instrument = 6;
     repeated line.line.ProtoLine lines = 7;
-    id.ident.ProtoIdent transaction_id = 8;
-    int64 transaction_version = 9;
+    required id.ident.ProtoIdent transaction_id = 8;
+    required int64 transaction_version = 9;
   }
 
   message ProtoReturnCreated {
-    id.ident.ProtoIdent return_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
+    required id.ident.ProtoIdent return_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
     // epoch days
-    int32 date = 3;
-    id.ident.ProtoIdent deposit_id = 4;
-    instrument.instrument.ProtoInstrument instrument = 5;
+    required int32 date = 3;
+    required id.ident.ProtoIdent deposit_id = 4;
+    required instrument.instrument.ProtoInstrument instrument = 5;
     repeated return.return.ProtoReturnSource sources = 6;
-    id.ident.ProtoIdent transaction_id = 7;
+    required id.ident.ProtoIdent transaction_id = 7;
   }
 
   message ProtoCancellationCreated {
-    id.ident.ProtoIdent cancellation_id = 1;
-    id.ident.ProtoIdent journal_id = 2;
+    required id.ident.ProtoIdent cancellation_id = 1;
+    required id.ident.ProtoIdent journal_id = 2;
     // epoch days
-    int32 date = 3;
-    id.ident.ProtoIdent payment_id = 4;
+    required int32 date = 3;
+    required id.ident.ProtoIdent payment_id = 4;
     repeated line.line.ProtoLine lines = 5;
-    id.ident.ProtoIdent transaction_id = 6;
+    required id.ident.ProtoIdent transaction_id = 6;
   }
 
 

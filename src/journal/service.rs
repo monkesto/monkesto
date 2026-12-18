@@ -183,12 +183,7 @@ pub(crate) mod stream_lock {
         builder.push(" AND ");
         builder.push(stream_prefix);
         builder.push("_id =  ANY(");
-        builder.push_bind(
-            stream_ids
-                .iter()
-                .map(|id| id.deref())
-                .collect::<Vec<_>>(),
-        );
+        builder.push_bind(stream_ids.iter().map(|id| id.deref()).collect::<Vec<_>>());
         builder.push(")");
 
         builder.push(" FOR SHARE");

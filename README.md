@@ -5,6 +5,11 @@ It is updated with every commit to the main branch. Any user/journal data may be
 
 [monkesto.com]: https://monkesto.com
 
+## Design notes
+
+- [Expense discovery](src/expense.md)
+- [File design](src/file.md)
+
 # Or build from source:
 
 ## Clone the repo:
@@ -15,6 +20,10 @@ cd monkesto
 ```
 
 ## install build dependencies:
+
+### Node.js
+
+Building the Expense view requires Node.js 26 LTS with npm and `protoc` (the Protocol Buffers compiler) on your PATH.
 
 ### tailwind css
 Arch
@@ -99,11 +108,32 @@ The local store may not be secure and should only be used in dev environments.
 
 ---
 
+### dev logins
+Set `DEV_LOGINS=true` to enable dev logins.
+
+---
+
+### admins
+
+Any user can be set as an admin by placing their email in a comma-separated list in the `ADMINS` environment variable.
+For example:
+`ADMINS=admin1@example.com,admin2@example.com`
+
 ## Start the server:
 
 ```
 cargo make
 ```
+
+`cargo make` sets `DEFAULT_ENV_FILE=.env.development`,
+so the server uses the contents of `.env.development`
+as non-secret default settings that are suitable for local development.
+The `.env` file is not checked in, so any secret settings should be set there.
+Both files can be overridden with environment variables.
+
+For a direct run, use `DEFAULT_ENV_FILE=.env.development cargo run`.
+With `DEFAULT_ENV_FILE` unset,
+the server reads its configuration from the process environment.
 
 ## Journal projection SQL
 
@@ -122,3 +152,51 @@ Start the server once with `SQLX_OFFLINE=true` against a fresh development datab
 
 ### installation
 You can set these commands to be run automatically before each commit by running `sh scripts/install-hooks.sh` on a unix-based OS. 
+
+### Organization management
+
+Open `/organization/` for the Remix component app, served by the Rust server.
+`npm run build` builds Expense and Organizations; `cargo make dev` builds both
+before starting the development watchers. Global admins configured in `ADMINS`
+can create an organization and invite its initial admin. Global and organization admins can
+invite members or admins and revoke pending invitations. Invitees can accept from
+the app or the signed email link.
+
+`GET /organization/session` returns the signed-in user's capabilities and an
+opaque access revision. Pass that revision as `access` to
+`GET /organization/events`. Domain messages use public Protobuf JSON payloads
+and original organization event IDs as SSE cursors. The server applies current
+permissions to both replay and live delivery. A changed revision sends `reset`
+and closes the stream; clients must discard local state and reconnect from zero
+with a fresh session revision. A resumed cursor without an access revision also
+resets. No organization state or cursor is persisted by this app across reloads.
+
+Both organization and Expense feeds recheck the persisted session before delivering
+messages and once per second while idle. Logout, expiry, or replacement of that
+session sends `session-ended` and closes the connection. Clients clear their data
+and show sign-in without reconnecting. Other login sessions are unaffected.
+
+Expense mileage APIs are scoped to `/expense/{organization_id}/mileage` and
+`/expense/{organization_id}/events`. Both require a current membership in an
+organization that has not been deleted. Members see their own mileage;
+organization admins see that organization's mileage. Global-admin status alone
+provides no Expense access. The existing page can be opened directly at
+`/expense/{organization_id}/`. The picker at `/expense/` lists current memberships
+from the Expense-owned `/expense/organizations/events` discovery feed. It uses
+organization event IDs, independently of the mileage feed's Expense event IDs.
+`/expense/organizations/access` supplies its access revision and selected-organization
+eligibility. Discovery never grants global admins access without membership and
+never includes invitations or other users' memberships. Switching organizations
+closes the mileage view; lost access clears it and returns to the picker.
+All organizations currently have Expense enabled. Eligibility is centralized in
+Expense for future availability rules; introducing those rules must also include
+their durable revision in the access keys to invalidate offline clients.
+
+`GET /expense/{organization_id}/access` supplies the access revision for the
+`access` query parameter on the feed. The server checks organization lifecycle and
+this user's membership before each batch of up to 64 mileage events, polling once
+per second when caught up. Relevant access changes reset and close the stream;
+clients clear mileage and fetch a new revision before replaying from zero. Resumed
+cursors without a revision also reset. Session logout handling remains enabled.
+
+Run `npm run test:expense` for the Expense discovery reducer tests.

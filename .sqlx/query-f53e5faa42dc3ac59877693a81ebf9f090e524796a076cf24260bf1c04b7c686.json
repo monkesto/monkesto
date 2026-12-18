@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SET search_path TO expense",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f53e5faa42dc3ac59877693a81ebf9f090e524796a076cf24260bf1c04b7c686"
+}

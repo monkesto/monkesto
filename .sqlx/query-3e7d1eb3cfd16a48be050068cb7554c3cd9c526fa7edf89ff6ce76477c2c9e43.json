@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT invitee_id as \"invitee_id: UserId\" FROM pending_direct_id_organization_invitations WHERE organization_id = $1 AND invite_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "invitee_id: UserId",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3e7d1eb3cfd16a48be050068cb7554c3cd9c526fa7edf89ff6ce76477c2c9e43"
+}
