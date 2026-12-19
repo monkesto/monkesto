@@ -5,8 +5,9 @@ import { OrganizationEventSchema, type OrganizationEvent } from "../../../target
 type Session = { userId: string; email: string; globalAdmin: boolean; access: string };
 type Invitation = { id: string; recipient: string; role: string; mine: boolean };
 type Member = { id: string; email: string; role: string };
-type Organization = { id: string; name: string; members: Map<string, Member>; invitations: Map<string, Invitation> };
-const eventNames = ["Created", "Deleted", "UserInvitedById", "UserInvitedByEmail", "InvitationAccepted", "InvitationRevoked", "MemberAdded", "MemberRemoved"];
+type JoinCode = { id: string; issuedAt: string; path: string };
+type Organization = { id: string; name: string; members: Map<string, Member>; invitations: Map<string, Invitation>; joinCodes: Map<string, JoinCode> };
+const eventNames = ["Created", "Deleted", "UserInvitedById", "UserInvitedByEmail", "InvitationAccepted", "InvitationRevoked", "MemberAdded", "MemberRemoved", "JoinCodePublished", "JoinCodeUnpublished"];
 const inputClass = "w-full rounded-md border border-gray-300 bg-transparent px-3 py-2 dark:border-gray-600";
 const buttonClass = "rounded-md bg-indigo-600 px-4 py-2 text-white disabled:opacity-50";
 
@@ -26,7 +27,7 @@ export function OrganizationsPage(handle: Handle) {
   function clear() { organizations.clear(); lastId = 0n; ready = false; }
   function apply(event: OrganizationEvent) {
     const id = event.organizationId;
-    if (event.change.case === "created") organizations.set(id, { id, name: event.change.value.name, members: new Map(), invitations: new Map() });
+    if (event.change.case === "created") organizations.set(id, { id, name: event.change.value.name, members: new Map(), invitations: new Map(), joinCodes: new Map() });
     else if (event.change.case === "deleted") organizations.delete(id);
     else {
       const org = organizations.get(id);
@@ -37,6 +38,13 @@ export function OrganizationsPage(handle: Handle) {
         case "memberRemoved": org.members.delete(change.value.memberId); break;
         case "userInvitedById": org.invitations.set(change.value.inviteId, { id: change.value.inviteId, recipient: change.value.inviteeId, role: change.value.role, mine: change.value.inviteeId === session?.userId }); break;
         case "userInvitedByEmail": org.invitations.set(change.value.inviteId, { id: change.value.inviteId, recipient: change.value.inviteeEmail, role: change.value.role, mine: change.value.inviteeEmail === session?.email }); break;
+        case "joinCodePublished": {
+          const seconds = event.timestamp?.seconds;
+          const issuedAt = seconds === undefined ? "" : new Date(Number(seconds) * 1000).toLocaleString();
+          org.joinCodes.set(change.value.joinCodeId, { id: change.value.joinCodeId, issuedAt, path: change.value.path });
+          break;
+        }
+        case "joinCodeUnpublished": org.joinCodes.delete(change.value.joinCodeId); break;
         case "invitationAccepted": case "invitationRevoked": org.invitations.delete(change.value.inviteId); break;
       }
     }
@@ -115,7 +123,7 @@ export function OrganizationsPage(handle: Handle) {
     for (const [key, value] of new FormData(form)) if (typeof value === "string") data.append(key, value.trim());
     busy = true; notice = "Saving…"; handle.update();
     try {
-      const response = await fetch(form.action, { method: "POST", body: data, signal: handle.signal });
+      const response = await fetch(form.action, { method: "POST", body: data, signal: handle.signal, headers: { "X-Monkesto-Request": "1" } });
       if (response.ok) {
         notice = form.dataset.success || "Saved.";
         if (form.dataset.reset === "true") form.reset();
@@ -169,6 +177,30 @@ export function OrganizationsPage(handle: Handle) {
                 {[...org.invitations.values()].filter(invite => invite.mine).map(invite => <section key={invite.id} className="space-y-3 rounded-lg border border-indigo-300 p-5"><h3 className="text-lg font-semibold">Your invitation</h3><p>You’re invited as {invite.role === "admin" ? "an admin" : "a member"}.</p><form action="/organization/invitations/accept" method="post" mix={submit} data-success="Invitation accepted."><input type="hidden" name="organization_id" value={org.id} /><input type="hidden" name="invite_id" value={invite.id} /><button className={buttonClass} disabled={busy}>Accept invitation</button></form></section>)}
                 {(myRole || session.globalAdmin) && <section className="space-y-3"><h3 className="text-lg font-semibold">{canManage || session.globalAdmin ? "Members" : "Your membership"}</h3><ul className="divide-y divide-gray-200 dark:divide-gray-700">{[...org.members.values()].map(member => <li key={member.id} className="flex justify-between gap-4 py-3"><span>{member.email || member.id}{member.id === session?.userId ? " (you)" : ""}</span><span className="capitalize">{member.role}</span></li>)}</ul>{org.members.size === 0 && <p>No members yet.</p>}</section>}
                 {canManage && <section className="space-y-4"><h3 className="text-lg font-semibold">Invite someone</h3><form action="/inviteorgmember" method="post" mix={submit} data-success="Invitation sent." data-reset="true" className="space-y-4"><input type="hidden" name="organization_id" value={org.id} /><label className="block space-y-1"><span>Email</span><input className={inputClass} name="invitee_email" type="email" required /></label><label className="block space-y-1"><span>Role</span><select className={inputClass} name="role"><option value="member">Member</option><option value="admin">Admin</option></select></label><button className={buttonClass} disabled={busy}>Send invitation</button></form></section>}
+                {canManage && <section className="space-y-3">
+                  <h3 className="text-lg font-semibold">Membership request links</h3>
+                  <form action="/organization/join-codes/issue" method="post" mix={submit} data-success="Join link created.">
+                    <input type="hidden" name="organization_id" value={org.id} />
+                    <button className={buttonClass} disabled={busy}>Create join link</button>
+                  </form>
+                  {org.joinCodes.size === 0 && <p>No active join links.</p>}
+                  <ul className="space-y-2">{[...org.joinCodes.values()].map(code => <li key={code.id} className="space-y-2 rounded-md border border-gray-200 p-3 dark:border-gray-700">
+                    <div className="flex items-center justify-between gap-3">
+                      <span>Created {code.issuedAt}</span>
+                      <form action="/organization/join-codes/revoke" method="post" mix={submit} data-success="Join link revoked.">
+                        <input type="hidden" name="organization_id" value={org.id} />
+                        <input type="hidden" name="join_code_id" value={code.id} />
+                        <button className="text-sm text-red-600 disabled:opacity-50" disabled={busy}>Revoke</button>
+                      </form>
+                    </div>
+                    {code.path
+                      ? <label className="block space-y-1">
+                          <span className="text-sm">Join URL</span>
+                          <input className={inputClass} readOnly value={new URL(code.path, location.origin).href} />
+                        </label>
+                      : <p role="status" className="text-sm">Join URL unavailable.</p>}
+                  </li>)}</ul>
+                </section>}
                 {(canManage || session.globalAdmin) && <section className="space-y-3"><h3 className="text-lg font-semibold">Pending invitations</h3>{org.invitations.size === 0 && <p>No pending invitations.</p>}<ul className="space-y-3">{[...org.invitations.values()].map(invite => <li key={invite.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-gray-200 p-3 dark:border-gray-700"><div><p>{invite.recipient}</p><p className="text-sm text-gray-500 capitalize">{invite.role}</p></div>{canManage && <form action="/organization/invitations/revoke" method="post" mix={submit} data-success="Invitation revoked."><input type="hidden" name="organization_id" value={org.id} /><input type="hidden" name="invite_id" value={invite.id} /><button disabled={busy} className="text-sm text-red-600 disabled:opacity-50">Revoke</button></form>}</li>)}</ul></section>}
               </>}
             </div>

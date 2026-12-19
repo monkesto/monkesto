@@ -36,7 +36,7 @@ struct FeedQuery {
 fn mileage_owner(role: MembershipRole, user_id: UserId) -> Option<UserId> {
     match role {
         MembershipRole::Admin => None,
-        MembershipRole::Member => Some(user_id),
+        MembershipRole::Member | MembershipRole::Pending => Some(user_id),
     }
 }
 
@@ -423,5 +423,6 @@ mod scope_tests {
         let user = UserId::new();
         assert_eq!(mileage_owner(MembershipRole::Admin, user), None);
         assert_eq!(mileage_owner(MembershipRole::Member, user), Some(user));
+        assert_eq!(mileage_owner(MembershipRole::Pending, user), Some(user));
     }
 }

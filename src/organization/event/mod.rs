@@ -10,6 +10,7 @@ use crate::monkesto::organization::storage::StoredOrganizationEvent;
 use crate::monkesto::organization::storage::stored_organization_event;
 use crate::monkesto::organization::storage::stored_organization_event::PayloadKind;
 use crate::name::Name;
+use crate::organization::join_code::JoinCodeId;
 use crate::organization::{InviteId, MembershipRole, OrganizationId};
 use crate::proto::DecodeError;
 use crate::proto::DecodeError::EnumRequired;
@@ -20,6 +21,7 @@ use disintegrate::Event;
 #[stream(OrgEvent, [Created, Deleted])]
 #[stream(InvitationEvent, [UserInvitedById, UserInvitedByEmail, InvitationAccepted, InvitationRevoked])]
 #[stream(MemberEvent, [MemberAdded, MemberRemoved])]
+#[stream(JoinCodeEvent, [JoinCodePublished, JoinCodeUnpublished])]
 pub enum OrganizationEvent {
     Created {
         #[id]
@@ -98,6 +100,23 @@ pub enum OrganizationEvent {
         authority: Authority,
         timestamp: Timestamp,
     },
+    JoinCodePublished {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        join_code_id: JoinCodeId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+
+    JoinCodeUnpublished {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        join_code_id: JoinCodeId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
 }
 
 impl From<OrganizationEvent> for StoredOrganizationEvent {
@@ -141,10 +160,7 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                         organization_id: organization_id.into(),
                         invitee_id: invitee_id.into(),
                         invite_id: invite_id.into(),
-                        role: match role {
-                            MembershipRole::Member => 0,
-                            MembershipRole::Admin => 1,
-                        },
+                        role: stored_role(role) as i32,
                     });
 
                 (payload, authority, timestamp)
@@ -162,10 +178,7 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                         organization_id: organization_id.into(),
                         invitee_email: invitee_email.to_string(),
                         invite_id: invite_id.into(),
-                        role: match role {
-                            MembershipRole::Member => 0,
-                            MembershipRole::Admin => 1,
-                        },
+                        role: stored_role(role) as i32,
                     },
                 );
 
@@ -208,10 +221,7 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                 let payload = PayloadKind::MemberAdded(stored_organization_event::MemberAdded {
                     organization_id: organization_id.into(),
                     member_id: member_id.into(),
-                    role: match role {
-                        MembershipRole::Member => 0,
-                        MembershipRole::Admin => 1,
-                    },
+                    role: stored_role(role) as i32,
                 });
 
                 (payload, authority, timestamp)
@@ -230,6 +240,32 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
 
                 (payload, authority, timestamp)
             }
+            OrganizationEvent::JoinCodePublished {
+                organization_id,
+                join_code_id,
+                authority,
+                timestamp,
+            } => (
+                PayloadKind::JoinCodePublished(stored_organization_event::JoinCodePublished {
+                    organization_id: organization_id.into(),
+                    join_code_id: join_code_id.to_string(),
+                }),
+                authority,
+                timestamp,
+            ),
+            OrganizationEvent::JoinCodeUnpublished {
+                organization_id,
+                join_code_id,
+                authority,
+                timestamp,
+            } => (
+                PayloadKind::JoinCodeUnpublished(stored_organization_event::JoinCodeUnpublished {
+                    organization_id: organization_id.into(),
+                    join_code_id: join_code_id.to_string(),
+                }),
+                authority,
+                timestamp,
+            ),
         };
 
         StoredOrganizationEvent {
@@ -263,11 +299,7 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
                 organization_id: ev.organization_id.try_into()?,
                 invitee_id: ev.invitee_id.try_into()?,
                 invite_id: ev.invite_id.try_into()?,
-                role: match ev.role {
-                    0 => MembershipRole::Member,
-                    1 => MembershipRole::Admin,
-                    _ => return Err(EnumRequired),
-                },
+                role: membership_role(ev.role)?,
                 authority,
                 timestamp,
             },
@@ -275,11 +307,7 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
                 organization_id: ev.organization_id.try_into()?,
                 invitee_email: Email::try_new(ev.invitee_email)?,
                 invite_id: ev.invite_id.try_into()?,
-                role: match ev.role {
-                    0 => MembershipRole::Member,
-                    1 => MembershipRole::Admin,
-                    _ => return Err(EnumRequired),
-                },
+                role: membership_role(ev.role)?,
                 authority,
                 timestamp,
             },
@@ -298,11 +326,7 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
             PayloadKind::MemberAdded(ev) => OrganizationEvent::MemberAdded {
                 organization_id: ev.organization_id.try_into()?,
                 member_id: ev.member_id.try_into()?,
-                role: match ev.role {
-                    0 => MembershipRole::Member,
-                    1 => MembershipRole::Admin,
-                    _ => return Err(EnumRequired),
-                },
+                role: membership_role(ev.role)?,
                 authority,
                 timestamp,
             },
@@ -312,8 +336,42 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
                 authority,
                 timestamp,
             },
+            PayloadKind::JoinCodePublished(ev) => OrganizationEvent::JoinCodePublished {
+                organization_id: ev.organization_id.try_into()?,
+                join_code_id: JoinCodeId::parse(&ev.join_code_id)
+                    .map_err(|_| DecodeError::Deserialize)?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::JoinCodeUnpublished(ev) => OrganizationEvent::JoinCodeUnpublished {
+                organization_id: ev.organization_id.try_into()?,
+                join_code_id: JoinCodeId::parse(&ev.join_code_id)
+                    .map_err(|_| DecodeError::Deserialize)?,
+                authority,
+                timestamp,
+            },
         };
 
         Ok(event)
     }
+}
+
+fn stored_role(role: MembershipRole) -> crate::monkesto::organization::storage::MembershipRole {
+    use crate::monkesto::organization::storage::MembershipRole as StoredRole;
+    match role {
+        MembershipRole::Member => StoredRole::Member,
+        MembershipRole::Admin => StoredRole::Admin,
+        MembershipRole::Pending => StoredRole::Pending,
+    }
+}
+
+fn membership_role(role: i32) -> Result<MembershipRole, DecodeError> {
+    use crate::monkesto::organization::storage::MembershipRole as StoredRole;
+    Ok(
+        match StoredRole::try_from(role).map_err(|_| EnumRequired)? {
+            StoredRole::Member => MembershipRole::Member,
+            StoredRole::Admin => MembershipRole::Admin,
+            StoredRole::Pending => MembershipRole::Pending,
+        },
+    )
 }

@@ -34,6 +34,8 @@ message ProtoAuthnEvent {
     required time.timestamp.ProtoTimestamp timestamp = 3;
   }
 
+  reserved 5;
+
   oneof authn_event_type {
     ProtoUserCreated user_created = 1;
     ProtoUserDeleted user_deleted = 2;

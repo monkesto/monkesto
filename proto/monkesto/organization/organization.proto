@@ -13,6 +13,8 @@ message OrganizationEvent {
   message InvitationEnded { string invite_id = 1; }
   message MemberAdded { string member_id = 1; string role = 2; string email = 3; }
   message MemberRemoved { string member_id = 1; }
+  message JoinCode { string join_code_id = 1; string path = 2; }
+  reserved 14;
   oneof change {
     Created created = 4;
     Deleted deleted = 5;
@@ -22,5 +24,7 @@ message OrganizationEvent {
     InvitationEnded invitation_revoked = 9;
     MemberAdded member_added = 10;
     MemberRemoved member_removed = 11;
+    JoinCode join_code_published = 12;
+    JoinCode join_code_unpublished = 13;
   }
 }

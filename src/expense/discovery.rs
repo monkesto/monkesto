@@ -75,6 +75,23 @@ impl Discovery {
         self.active.contains(&org)
             && super::eligible_membership(org, self.roles.get(&org).copied()).is_some()
     }
+    fn eligible_organizations(&self) -> impl Iterator<Item = OrganizationId> + '_ {
+        self.roles.keys().copied().filter(|org| self.eligible(*org))
+    }
+    fn context(&self, user: UserId, selected: Option<OrganizationId>) -> Context {
+        let mut eligible = self.eligible_organizations();
+        let first = eligible.next();
+        Context {
+            access: self.key(user),
+            has_organizations: first.is_some(),
+            only_organization_id: if eligible.next().is_none() {
+                first.map(|org| org.to_string())
+            } else {
+                None
+            },
+            selected_available: selected.map(|org| self.eligible(org)),
+        }
+    }
     fn visible(&self, event: &OrganizationEvent, user: UserId) -> bool {
         match event {
             OrganizationEvent::Created {
@@ -100,10 +117,8 @@ impl Discovery {
         // Include current eligible organizations so app availability can affect discovery.
         // When flags are introduced, also include their durable revision to catch toggles offline.
         let mut eligible: Vec<_> = self
-            .roles
-            .keys()
-            .filter(|org| self.eligible(**org))
-            .map(ToString::to_string)
+            .eligible_organizations()
+            .map(|org| org.to_string())
             .collect();
         eligible.sort();
         hex::encode(Sha256::digest(
@@ -123,6 +138,7 @@ struct DiscoveryQuery {
 struct Context {
     access: String,
     has_organizations: bool,
+    only_organization_id: Option<String>,
     selected_available: Option<bool>,
 }
 
@@ -155,11 +171,7 @@ async fn context(
     let discovery = Discovery::replay(&history, user.id);
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
-        Json(Context {
-            access: discovery.key(user.id),
-            has_organizations: discovery.roles.keys().any(|org| discovery.eligible(*org)),
-            selected_available: selected.map(|org| discovery.eligible(org)),
-        }),
+        Json(discovery.context(user.id, selected)),
     ))
 }
 
@@ -304,7 +316,11 @@ mod tests {
             authority: f.authority,
             timestamp: f.time,
         };
-        for role in [MembershipRole::Member, MembershipRole::Admin] {
+        for role in [
+            MembershipRole::Member,
+            MembershipRole::Admin,
+            MembershipRole::Pending,
+        ] {
             let history = vec![
                 (1, f.created()),
                 (2, other.created()),
@@ -326,6 +342,37 @@ mod tests {
                     .all(|(_, event)| !nonmember.visible(event, f.user))
             );
         }
+    }
+
+    #[test]
+    fn discovery_only_suggests_an_organization_when_exactly_one_is_eligible() {
+        let first = Fixture::new();
+        let second = Fixture {
+            user: first.user,
+            ..Fixture::new()
+        };
+        let mut history = vec![(1, first.created()), (2, second.created())];
+        let context = |history: &[_]| {
+            Discovery::replay(history, first.user).context(first.user, Some(second.org))
+        };
+        let empty = context(&history);
+        assert!(!empty.has_organizations);
+        assert_eq!(empty.only_organization_id, None);
+        history.push((3, first.added(MembershipRole::Pending)));
+        let single = context(&history);
+        assert!(single.has_organizations);
+        assert_eq!(single.only_organization_id, Some(first.org.to_string()));
+        assert_eq!(single.selected_available, Some(false));
+        history.push((4, second.added(MembershipRole::Member)));
+        let multiple = context(&history);
+        assert!(multiple.has_organizations);
+        assert_eq!(multiple.only_organization_id, None);
+        assert_eq!(multiple.selected_available, Some(true));
+        history.push((5, first.deleted()));
+        assert_eq!(
+            context(&history).only_organization_id,
+            Some(second.org.to_string())
+        );
     }
 
     #[test]

@@ -162,7 +162,7 @@ pub async fn signin_post(
     form: Form<HashMap<String, String>>,
 ) -> Result<impl IntoResponse, AuthnError> {
     let next = form.get("next").cloned();
-    let redirect_to = next.as_deref().unwrap_or("/expense/");
+    let redirect_to = super::post_auth_destination(next.as_deref());
 
     if *DEV_LOGINS && let Some(dev_user_id) = form.get("dev_user_id") {
         let user_id = UserId::from_str(dev_user_id).map_err(UserError::from)?;

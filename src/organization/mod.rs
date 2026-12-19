@@ -43,6 +43,8 @@ mod commands;
 pub(crate) mod event;
 mod feed;
 pub mod invitation;
+mod join_code;
+mod join_web;
 mod member;
 mod view;
 
@@ -52,6 +54,17 @@ pub enum MembershipRole {
     #[default]
     Member,
     Admin,
+    Pending,
+}
+
+impl MembershipRole {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Member => "member",
+            Self::Admin => "admin",
+            Self::Pending => "pending",
+        }
+    }
 }
 
 id!(OrganizationId, Ident::new16());
@@ -86,6 +99,7 @@ pub(super) fn router(
         .route("/createorg", post(commands::create_organization))
         .route("/inviteorgmember", post(commands::invite_user))
         .route("/acceptorginvite", get(commands::accept_org_invitation_get))
+        .merge(join_web::router())
 }
 
 #[derive(Debug, Error)]
@@ -108,6 +122,10 @@ pub enum OrganizationError {
     InviteIdConflict(InviteId),
     #[error("could not find an invite with the id {0}")]
     InviteNotFound(InviteId),
+    #[error("This join link is unavailable.")]
+    JoinCodeUnavailable,
+    #[error("Could not issue a join link. Please try again.")]
+    JoinCodeConflict,
     #[error("organization administration requires appropriate permissions")]
     AuthorityError(()),
     #[error("can't invite an active member")]
@@ -150,6 +168,8 @@ impl IntoResponse for OrganizationError {
             OrganizationNotFound(_) | InviteNotFound(_) => {
                 (StatusCode::CONFLICT, "tried to fetch an invalid resource").into_response()
             }
+            JoinCodeUnavailable => (StatusCode::NOT_FOUND, self.to_string()).into_response(),
+            JoinCodeConflict => (StatusCode::CONFLICT, self.to_string()).into_response(),
             AuthorityError(_) => (
                 StatusCode::UNAUTHORIZED,
                 "Organization administration requires appropriate permissions",
@@ -538,7 +558,7 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 role,
                 ..
             } => {
-                sqlx::query!("INSERT INTO organization_members (organization_id, member_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", organization_id as OrganizationId, member_id as UserId, match role { MembershipRole::Member => "member", MembershipRole::Admin => "admin" })
+                sqlx::query!("INSERT INTO organization_members (organization_id, member_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", organization_id as OrganizationId, member_id as UserId, role.as_str())
                     .execute(&conn).await?;
             }
             OrganizationEvent::InvitationAccepted {
@@ -559,6 +579,8 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 member_id as UserId
                 ).execute(&conn).await?;
             }
+            OrganizationEvent::JoinCodePublished { .. }
+            | OrganizationEvent::JoinCodeUnpublished { .. } => {}
         }
 
         self.current_event

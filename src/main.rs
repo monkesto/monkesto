@@ -75,7 +75,7 @@ use std::time::Duration;
 use tokio::signal;
 use tokio_util::sync::CancellationToken;
 use tower_http::services::ServeFile;
-use tower_http::trace::TraceLayer;
+use tower_http::trace::{DefaultMakeSpan, MakeSpan, TraceLayer};
 use tower_sessions::SessionManagerLayer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -132,6 +132,18 @@ impl FromRef<AppState> for FileService {
 
 type StateType = AppState;
 type BackendType = AuthnService;
+
+fn organization_continuation(
+    organization_id: organization::OrganizationId,
+    next: Option<&str>,
+) -> Option<&str> {
+    // These products' organization routes are composed below. Require an exact
+    // route for the organization the user joined before handing control to it.
+    next.filter(|path| {
+        *path == format!("/organization/{organization_id}")
+            || *path == format!("/expense/{organization_id}/")
+    })
+}
 
 fn main() {
     if let Some(defaults) = env::var_os("DEFAULT_ENV_FILE").map(PathBuf::from) {
@@ -328,15 +340,23 @@ async fn run() {
         .merge(organization::router(shutdown_token.clone(), &site_root))
         .fallback(notfoundpage::not_found_page)
         .layer(auth_layer)
-        .layer(TraceLayer::new_for_http().on_response(
-            |response: &Response<_>, latency: Duration, _span: &Span| {
-                tracing::info!(
-                    status = %response.status(),
-                    latency_μs = latency.as_micros(),
-                    "response"
-                );
-            },
-        ));
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(|request: &axum::extract::Request| {
+                    if request.uri().path().starts_with("/join/") {
+                        tracing::debug_span!("request", method = %request.method(), uri = "/join/<redacted>")
+                    } else {
+                        DefaultMakeSpan::new().make_span(request)
+                    }
+                })
+                .on_response(|response: &Response<_>, latency: Duration, _span: &Span| {
+                    tracing::info!(
+                        status = %response.status(),
+                        latency_μs = latency.as_micros(),
+                        "response"
+                    );
+                }),
+        );
 
     let app = app.with_state(state);
 

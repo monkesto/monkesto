@@ -11,6 +11,7 @@ import "id/ident.proto";
 enum MembershipRole {
   MEMBER = 0;
   ADMIN = 1;
+  PENDING = 2;
 }
 
 message StoredOrganizationEvent {
@@ -60,8 +61,20 @@ message StoredOrganizationEvent {
       required .proto.id.ident.ProtoIdent member_id = 2;
   }
 
+  message JoinCodeUnpublished {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+    required string join_code_id = 2;
+  }
+
+  message JoinCodePublished {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+    required string join_code_id = 2;
+  }
+
   required .monkesto.authority.Authority authority = 1;
   required .proto.time.timestamp.ProtoTimestamp timestamp = 2;
+
+  reserved 11, 12, 14;
 
   oneof payload_kind {
     Created created = 3;
@@ -72,5 +85,7 @@ message StoredOrganizationEvent {
     MemberAdded member_added = 8;
     MemberRemoved member_removed = 9;
     InvitationAccepted invitation_accepted = 10;
+    JoinCodePublished join_code_published = 13;
+    JoinCodeUnpublished join_code_unpublished = 15;
   }
 }

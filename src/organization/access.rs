@@ -116,6 +116,8 @@ impl Access {
             | OrganizationEvent::InvitationRevoked { invite_id, .. } => {
                 self.pending.contains(&(org, *invite_id))
             }
+            OrganizationEvent::JoinCodePublished { .. }
+            | OrganizationEvent::JoinCodeUnpublished { .. } => false,
         }
     }
 }
@@ -144,6 +146,12 @@ pub(super) fn organization_id(event: &OrganizationEvent) -> OrganizationId {
             organization_id, ..
         }
         | OrganizationEvent::MemberRemoved {
+            organization_id, ..
+        }
+        | OrganizationEvent::JoinCodePublished {
+            organization_id, ..
+        }
+        | OrganizationEvent::JoinCodeUnpublished {
             organization_id, ..
         } => *organization_id,
     }

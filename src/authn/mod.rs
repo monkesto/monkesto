@@ -617,6 +617,18 @@ pub fn get_user(session: AuthSession) -> Result<UserState, UserError> {
     session.user.ok_or(UserError::SessionNotFound)
 }
 
+fn local_return_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains('\\')
+        && path.parse::<axum::http::Uri>().is_ok()
+}
+
+pub(crate) fn post_auth_destination(next: Option<&str>) -> &str {
+    next.filter(|path| local_return_path(path))
+        .unwrap_or("/expense/")
+}
+
 pub(crate) fn handle_event_listener_retry(
     error: PgEventListenerError<sqlx::Error>,
     _attempts: usize,

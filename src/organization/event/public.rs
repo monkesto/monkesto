@@ -6,10 +6,6 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
     use crate::monkesto::organization::organization_event::{self as wire, Change};
     use OrganizationEvent::*;
     let organization_id = crate::organization::access::organization_id(&event).to_string();
-    let role_name = |role| match role {
-        crate::organization::MembershipRole::Member => "member".to_owned(),
-        crate::organization::MembershipRole::Admin => "admin".to_owned(),
-    };
     let (kind, change, authority, timestamp) = match event {
         Created {
             name,
@@ -46,7 +42,7 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
             Change::UserInvitedById(wire::InvitedById {
                 invite_id: invite_id.to_string(),
                 invitee_id: invitee_id.to_string(),
-                role: role_name(role),
+                role: role.as_str().to_owned(),
             }),
             authority,
             timestamp,
@@ -63,7 +59,7 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
             Change::UserInvitedByEmail(wire::InvitedByEmail {
                 invite_id: invite_id.to_string(),
                 invitee_email: invitee_email.to_string(),
-                role: role_name(role),
+                role: role.as_str().to_owned(),
             }),
             authority,
             timestamp,
@@ -104,7 +100,7 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
             "MemberAdded",
             Change::MemberAdded(wire::MemberAdded {
                 member_id: member_id.to_string(),
-                role: role_name(role),
+                role: role.as_str().to_owned(),
                 email: String::new(),
             }),
             authority,
@@ -119,6 +115,34 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
             "MemberRemoved",
             Change::MemberRemoved(wire::MemberRemoved {
                 member_id: member_id.to_string(),
+            }),
+            authority,
+            timestamp,
+        ),
+        JoinCodePublished {
+            join_code_id,
+            authority,
+            timestamp,
+            ..
+        } => (
+            "JoinCodePublished",
+            Change::JoinCodePublished(wire::JoinCode {
+                join_code_id: join_code_id.to_string(),
+                path: format!("/join/{}", join_code_id),
+            }),
+            authority,
+            timestamp,
+        ),
+        JoinCodeUnpublished {
+            join_code_id,
+            authority,
+            timestamp,
+            ..
+        } => (
+            "JoinCodeUnpublished",
+            Change::JoinCodeUnpublished(wire::JoinCode {
+                join_code_id: join_code_id.to_string(),
+                path: String::new(),
             }),
             authority,
             timestamp,

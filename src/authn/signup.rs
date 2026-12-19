@@ -108,6 +108,7 @@ pub async fn signup_get(
 #[derive(Deserialize)]
 pub struct SignupEmailVerificationQuery {
     email: String,
+    next: Option<String>,
 }
 
 pub async fn signup_email_verification_get(
@@ -161,6 +162,9 @@ pub async fn signup_email_verification_get(
                                 name="email"
                                 type="hidden"
                                 value=(query.email);
+                            @if let Some(next) = &query.next {
+                                input type="hidden" name="next" value=(next);
+                            }
 
                             div {
                                 button
@@ -179,6 +183,16 @@ pub async fn signup_email_verification_get(
 #[derive(Deserialize)]
 pub struct EmailVerificationForm {
     email: Email,
+    next: Option<String>,
+}
+
+fn verification_path(email: &Email, next: Option<&str>) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("email", email.as_ref());
+    if let Some(next) = next.filter(|path| super::local_return_path(path)) {
+        query.append_pair("next", next);
+    }
+    format!("/signup/verify?{}", query.finish())
 }
 
 pub async fn signup_email_verification_post(
@@ -189,9 +203,10 @@ pub async fn signup_email_verification_post(
         authn_service
             .send_user_verification_code(&form.email, &authn_service.email_service)
             .await?;
-        return Ok(Redirect::to(
-            format!("/signup/verify?email={}", form.email).as_str(),
-        ));
+        return Ok(Redirect::to(&verification_path(
+            &form.email,
+            form.next.as_deref(),
+        )));
     }
 
     Ok(Redirect::to("/signup"))
@@ -254,7 +269,7 @@ pub async fn signup_post(
             )
             .await?;
 
-        authn_service
+        let passkey_event_id = authn_service
             .create_passkey(
                 passkey_id,
                 user_id,
@@ -263,6 +278,9 @@ pub async fn signup_post(
                 DefaultTimeProvider.get_time(),
             )
             .await?;
+
+        // The next request loads the account and its credentials from the projection.
+        authn_service.wait_for(passkey_event_id).await;
 
         // Log in the newly registered user via axum_login
         let user = super::user::UserState {
@@ -281,7 +299,7 @@ pub async fn signup_post(
                 "/acceptorginvite?org_id={org_id}&invite_id={invite_id}&sig={invite_sig}&expires_at={invite_expires_at}",
             )
         } else {
-            next.as_deref().unwrap_or("/").to_string()
+            super::post_auth_destination(next.as_deref()).to_owned()
         };
         Ok(Redirect::to(&redirect_to).into_response())
     } else if let Some(email) = &form.email {
@@ -433,5 +451,30 @@ pub async fn signup_post(
         }).into_response())
     } else {
         Ok(StatusCode::BAD_REQUEST.into_response())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn email_verification_preserves_a_local_return_destination() {
+        let email = Email::try_new("member@example.org").expect("valid email");
+        let next = "/join/continue/example";
+        let uri = verification_path(&email, Some(next))
+            .parse()
+            .expect("valid URI");
+        let Query(query) = Query::<SignupEmailVerificationQuery>::try_from_uri(&uri)
+            .expect("verification query parses");
+        assert_eq!(query.email, email.as_ref());
+        assert_eq!(query.next.as_deref(), Some(next));
+
+        let uri = verification_path(&email, Some("//outside.example/"))
+            .parse()
+            .expect("valid URI");
+        let Query(query) = Query::<SignupEmailVerificationQuery>::try_from_uri(&uri)
+            .expect("verification query parses");
+        assert!(query.next.is_none());
     }
 }

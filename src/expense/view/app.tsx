@@ -4,11 +4,12 @@ import { OrganizationEventSchema } from "../../../target/proto/monkesto/organiza
 import { ExpensePage } from "./page";
 import { applyOrganizationEvent, type Organization } from "./discovery-state";
 
-type Context = { access: string; hasOrganizations: boolean; selectedAvailable: boolean | null };
+type Context = { access: string; hasOrganizations: boolean; onlyOrganizationId: string | null; selectedAvailable: boolean | null };
 
 export function ExpenseApp(handle: Handle) {
   const organizations = new Map<string, Organization>();
   let selected = location.pathname.split("/")[2] || "";
+  let onlyOrganizationId: string | null = null;
   let source: EventSource | undefined;
   let generation = 0;
   let lastId = 0n;
@@ -21,7 +22,12 @@ export function ExpenseApp(handle: Handle) {
     selected = ""; notice = message;
     history.replaceState(null, "", "/expense/");
   }
-  function clear() { organizations.clear(); lastId = 0n; loading = true; }
+  function selectOnlyOrganization() {
+    if (selected || !onlyOrganizationId) return;
+    selected = onlyOrganizationId;
+    history.replaceState(null, "", `/expense/${encodeURIComponent(selected)}/`);
+  }
+  function clear() { organizations.clear(); lastId = 0n; loading = true; onlyOrganizationId = null; }
 
   async function connect() {
     const current = ++generation;
@@ -36,6 +42,8 @@ export function ExpenseApp(handle: Handle) {
       if (current !== generation || handle.signal.aborted) return;
       signedOut = false;
       if (selected && context.selectedAvailable === false) picker("You no longer have access to that organization's expenses.");
+      onlyOrganizationId = context.onlyOrganizationId;
+      selectOnlyOrganization();
       loading = context.hasOrganizations;
       status = context.hasOrganizations ? "Loading your organizations…" : "";
       const feed = new EventSource(`/expense/organizations/events?access=${encodeURIComponent(context.access)}`);
@@ -85,6 +93,7 @@ export function ExpenseApp(handle: Handle) {
       selected = location.pathname.split("/")[2] || ""; notice = "";
       if (loading) { void connect(); return; }
       if (selected && !organizations.get(selected)?.role) picker("You no longer have access to that organization's expenses.");
+      selectOnlyOrganization();
       handle.update();
     };
     void connect(); window.addEventListener("popstate", navigate);
@@ -95,7 +104,13 @@ export function ExpenseApp(handle: Handle) {
     const choices = [...organizations.values()].filter(org => org.role).sort((a, b) => a.name.localeCompare(b.name));
     const current = organizations.get(selected);
     return <main className="mx-auto max-w-2xl space-y-6 px-4 py-8">
-      <header className="flex flex-wrap items-center justify-between gap-4"><h1 className="text-3xl font-semibold">Monkesto Expense</h1>{current?.role ? <a href="/expense/" mix={choose("")} title="Change organization" className="text-sm text-gray-500 underline">{current.name}</a> : <a href="/organization/" className="text-sm text-indigo-600">Manage organizations</a>}</header>
+      <header className="flex flex-wrap items-center justify-between gap-4"><h1 className="text-3xl font-semibold">Monkesto Expense</h1>
+        {current?.role
+          ? onlyOrganizationId === current.id
+            ? <span className="text-sm text-gray-500">{current.name}</span>
+            : <a href="/expense/" mix={choose("")} title="Change organization" className="text-sm text-gray-500 underline">{current.name}</a>
+          : <a href="/organization/" className="text-sm text-indigo-600">Manage organizations</a>}
+      </header>
       {status && <p role="status">{status}</p>}
       {notice && <p role="status">{notice}</p>}
       {signedOut && <a href="/signin?next=%2Fexpense%2F" className="underline">Sign in to Monkesto</a>}
