@@ -331,6 +331,7 @@ mod tests {
     use disintegrate_postgres::{PgSnapshotter, WithPgSnapshot, decision_maker};
 
     #[sqlx::test(migrations = false)]
+    #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]
     async fn shared_link_creates_one_pending_membership_and_can_be_revoked(
         pool: sqlx::PgPool,
     ) -> Result<(), Box<dyn std::error::Error>> {
