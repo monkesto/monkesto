@@ -13,6 +13,7 @@ use disintegrate::{EventStore, StreamItem, StreamQuery, query};
 use disintegrate_postgres::{Error as StoreError, PgEventId, PgEventStore};
 use futures_util::{Stream, TryStreamExt};
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::collections::HashSet;
 
 type RawEventStore = PgEventStore<ExpenseEvent, Prost<ExpenseEvent, StoredExpenseEvent>>;
 
@@ -68,10 +69,10 @@ pub(super) enum CreateDepartmentError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum WithdrawExpenseError {
+pub(super) enum ExpenseTransitionError {
     #[error("expense not found")]
     NotFound,
-    #[error("expense changed while withdrawing")]
+    #[error("expense is no longer pending or changed concurrently")]
     Conflict,
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -85,6 +86,69 @@ pub(super) enum DepartmentApproverError {
     Conflict,
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum RequestStatus {
+    Pending,
+    Withdrawn,
+    Approved,
+    Rejected { reason: String },
+}
+
+pub(super) struct ExpenseRequest {
+    pub requester_id: UserId,
+    pub timestamp: Timestamp,
+    pub submission: Submission,
+    pub status: RequestStatus,
+    version: PgEventId,
+}
+
+pub(super) fn apply_expense_event(
+    requests: &mut std::collections::HashMap<ExpenseId, ExpenseRequest>,
+    version: PgEventId,
+    event: ExpenseLifecycleEvent,
+) {
+    let (id, status) = match event {
+        ExpenseLifecycleEvent::ExpenseSubmitted {
+            expense_id,
+            requester_id,
+            timestamp,
+            submission,
+            ..
+        } => {
+            requests.insert(
+                expense_id,
+                ExpenseRequest {
+                    requester_id,
+                    timestamp,
+                    submission,
+                    status: RequestStatus::Pending,
+                    version,
+                },
+            );
+            return;
+        }
+        ExpenseLifecycleEvent::ExpenseWithdrawn { expense_id, .. } => {
+            (expense_id, RequestStatus::Withdrawn)
+        }
+        ExpenseLifecycleEvent::ExpenseApproved { expense_id, .. } => {
+            (expense_id, RequestStatus::Approved)
+        }
+        ExpenseLifecycleEvent::ExpenseRejected {
+            expense_id, reason, ..
+        } => (expense_id, RequestStatus::Rejected { reason }),
+    };
+    if let Some(request) = requests.get_mut(&id) {
+        request.status = status;
+        request.version = version;
+    }
+}
+
+pub(super) enum ReviewDecision {
+    Approve,
+    Reject(String),
 }
 
 impl OrganizationExpenseStore {
@@ -134,24 +198,54 @@ impl OrganizationExpenseStore {
         requester_id: UserId,
         submission: Submission,
         timestamp: Timestamp,
+        auto_approve: bool,
     ) -> Result<(), StoreError> {
         let organization_id = self.organization_id;
-        let query = query!(ExpenseLifecycleEvent; organization_id == organization_id, expense_id == expense_id);
-        self.store
-            .append(
-                vec![ExpenseEvent::ExpenseSubmitted {
-                    organization_id,
-                    expense_id,
-                    requester_id,
-                    authority: Authority::Direct(Actor::User(requester_id)),
-                    timestamp,
-                    submission,
-                }],
-                query,
-                0,
-            )
-            .await?;
+        let query = self.expense_query(expense_id);
+        let mut events = vec![ExpenseEvent::ExpenseSubmitted {
+            organization_id,
+            expense_id,
+            requester_id,
+            authority: Authority::Direct(Actor::User(requester_id)),
+            timestamp,
+            submission,
+        }];
+        if auto_approve {
+            events.push(ExpenseEvent::ExpenseApproved {
+                organization_id,
+                expense_id,
+                requester_id,
+                authority: Authority::Direct(Actor::System),
+                timestamp,
+                approver_id: requester_id,
+                automatic: true,
+            });
+        }
+        self.store.append(events, query, 0).await?;
         Ok(())
+    }
+
+    fn expense_query(
+        &self,
+        expense_id: ExpenseId,
+    ) -> StreamQuery<PgEventId, ExpenseLifecycleEvent> {
+        let organization_id = self.organization_id;
+        query!(ExpenseLifecycleEvent; organization_id == organization_id, expense_id == expense_id)
+    }
+
+    pub(super) async fn expense(
+        &self,
+        expense_id: ExpenseId,
+    ) -> Result<Option<ExpenseRequest>, StoreError> {
+        let query = self.expense_query(expense_id);
+        let mut events = self.store.stream(&query);
+        let mut requests = std::collections::HashMap::new();
+        while let Some(item) = events.try_next().await? {
+            if let StreamItem::Event(event) = item {
+                apply_expense_event(&mut requests, event.id(), event.into_inner());
+            }
+        }
+        Ok(requests.remove(&expense_id))
     }
 
     pub(super) async fn withdraw(
@@ -159,58 +253,136 @@ impl OrganizationExpenseStore {
         expense_id: ExpenseId,
         user_id: UserId,
         timestamp: Timestamp,
-    ) -> Result<(), WithdrawExpenseError> {
-        let organization_id = self.organization_id;
-        let query = query!(ExpenseLifecycleEvent; organization_id == organization_id, expense_id == expense_id);
-        let mut events = self.store.stream(&query);
-        let mut version = None;
-        while let Some(item) = events.try_next().await? {
-            if let StreamItem::Event(event) = item {
-                let id = event.id();
-                match event.into_inner() {
-                    ExpenseLifecycleEvent::ExpenseSubmitted { requester_id, .. } => {
-                        if requester_id != user_id {
-                            return Err(WithdrawExpenseError::NotFound);
-                        }
-                        version = Some(id);
-                    }
-                    ExpenseLifecycleEvent::ExpenseWithdrawn { requester_id, .. } => {
-                        return if requester_id == user_id && version.is_some() {
-                            Ok(())
-                        } else {
-                            Err(WithdrawExpenseError::NotFound)
-                        };
-                    }
-                }
-            }
+    ) -> Result<(), ExpenseTransitionError> {
+        let request = self
+            .expense(expense_id)
+            .await?
+            .filter(|request| request.requester_id == user_id)
+            .ok_or(ExpenseTransitionError::NotFound)?;
+        match request.status {
+            RequestStatus::Withdrawn => return Ok(()),
+            RequestStatus::Pending => {}
+            _ => return Err(ExpenseTransitionError::Conflict),
         }
-        drop(events);
-        let version = version.ok_or(WithdrawExpenseError::NotFound)?;
+        self.append_pending_transition(
+            expense_id,
+            request,
+            ExpenseEvent::ExpenseWithdrawn {
+                organization_id: self.organization_id,
+                expense_id,
+                requester_id: user_id,
+                authority: Authority::Direct(Actor::User(user_id)),
+                timestamp,
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn record_review(
+        &self,
+        expense_id: ExpenseId,
+        request: ExpenseRequest,
+        actor: UserId,
+        decision: ReviewDecision,
+        timestamp: Timestamp,
+    ) -> Result<(), ExpenseTransitionError> {
+        let organization_id = self.organization_id;
+        let requester_id = request.requester_id;
+        let authority = Authority::Direct(Actor::User(actor));
+        let event = match decision {
+            ReviewDecision::Approve => ExpenseEvent::ExpenseApproved {
+                organization_id,
+                expense_id,
+                requester_id,
+                authority,
+                timestamp,
+                approver_id: actor,
+                automatic: false,
+            },
+            ReviewDecision::Reject(reason) => ExpenseEvent::ExpenseRejected {
+                organization_id,
+                expense_id,
+                requester_id,
+                authority,
+                timestamp,
+                reason,
+            },
+        };
+        self.append_pending_transition(expense_id, request, event)
+            .await
+    }
+
+    async fn append_pending_transition(
+        &self,
+        expense_id: ExpenseId,
+        request: ExpenseRequest,
+        event: ExpenseEvent,
+    ) -> Result<(), ExpenseTransitionError> {
+        if request.status != RequestStatus::Pending {
+            return Err(ExpenseTransitionError::Conflict);
+        }
         self.store
-            .append(
-                vec![ExpenseEvent::ExpenseWithdrawn {
-                    organization_id,
-                    expense_id,
-                    requester_id: user_id,
-                    authority: Authority::Direct(Actor::User(user_id)),
-                    timestamp,
-                }],
-                query,
-                version,
-            )
+            .append(vec![event], self.expense_query(expense_id), request.version)
             .await
             .map_err(|error| match error {
-                StoreError::Concurrency => WithdrawExpenseError::Conflict,
+                StoreError::Concurrency => ExpenseTransitionError::Conflict,
                 StoreError::Database(ref error)
                     if error
                         .as_database_error()
                         .is_some_and(|error| error.code().as_deref() == Some("40001")) =>
                 {
-                    WithdrawExpenseError::Conflict
+                    ExpenseTransitionError::Conflict
                 }
-                error => WithdrawExpenseError::Store(error),
+                error => ExpenseTransitionError::Store(error),
             })?;
         Ok(())
+    }
+
+    pub(super) fn lifecycle_events(
+        &self,
+        after: PgEventId,
+    ) -> impl Stream<Item = Result<StreamItem<PgEventId, ExpenseLifecycleEvent>, StoreError>> + '_
+    {
+        let organization_id = self.organization_id;
+        let query =
+            query!(ExpenseLifecycleEvent; organization_id == organization_id).change_origin(after);
+        async_stream::try_stream! {
+            let mut events = self.store.stream(&query);
+            while let Some(event) = events.try_next().await? {
+                yield event;
+            }
+        }
+    }
+
+    pub(super) async fn approver_departments(
+        &self,
+        user: UserId,
+    ) -> Result<HashSet<DepartmentId>, StoreError> {
+        let mut departments = HashSet::new();
+        let events = self.department_events(0);
+        futures_util::pin_mut!(events);
+        while let Some(item) = events.try_next().await? {
+            if let StreamItem::Event(event) = item {
+                match event.into_inner() {
+                    DepartmentEvent::DepartmentApproverAssigned {
+                        department_id,
+                        user_id,
+                        ..
+                    } if user_id == user => {
+                        departments.insert(department_id);
+                    }
+                    DepartmentEvent::DepartmentApproverRemoved {
+                        department_id,
+                        user_id,
+                        ..
+                    } if user_id == user => {
+                        departments.remove(&department_id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(departments)
     }
 
     pub(super) fn requester_events(
@@ -370,16 +542,17 @@ mod tests {
                     receipt_file_ids: Vec::new(),
                 },
                 time,
+                false,
             )
             .await?;
 
         assert!(matches!(
             organization.withdraw(expense, other, time).await,
-            Err(WithdrawExpenseError::NotFound)
+            Err(ExpenseTransitionError::NotFound)
         ));
         assert!(matches!(
             other_organization.withdraw(expense, owner, time).await,
-            Err(WithdrawExpenseError::NotFound)
+            Err(ExpenseTransitionError::NotFound)
         ));
 
         let (first, second) = tokio::join!(
@@ -389,7 +562,7 @@ mod tests {
         assert!(first.is_ok() || second.is_ok());
         for result in [first, second] {
             match result {
-                Ok(()) | Err(WithdrawExpenseError::Conflict) => {}
+                Ok(()) | Err(ExpenseTransitionError::Conflict) => {}
                 Err(error) => return Err(error.into()),
             }
         }
@@ -408,6 +581,74 @@ mod tests {
             .try_collect()
             .await?;
         assert!(matches!(hidden.as_slice(), [StreamItem::End(_)]));
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = false)]
+    #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]
+    async fn records_automatic_approval_and_rejects_stale_decisions(
+        database: PgPool,
+    ) -> Result<(), axum::BoxError> {
+        use crate::expense::event::Delivery;
+
+        let store = open(&database).await?;
+        let organization = store.organization(OrganizationId::new());
+        let owner = UserId::new();
+        let approver = UserId::new();
+        let time = Timestamp(chrono::DateTime::UNIX_EPOCH);
+        let submission = Submission {
+            department_id: DepartmentId::new(),
+            amount_cents: 1234,
+            payee: "Jordan Lee".into(),
+            description: "Supplies".into(),
+            delivery: Delivery::Pickup,
+            receipt_file_ids: Vec::new(),
+        };
+        let automatic = ExpenseId::new();
+        organization
+            .submit(automatic, owner, submission.clone(), time, true)
+            .await?;
+        let replay: Vec<_> = organization
+            .requester_events(owner, 0)
+            .try_collect()
+            .await?;
+        assert!(matches!(replay.as_slice(), [
+            StreamItem::Event(submitted), StreamItem::Event(approved), StreamItem::End(_)
+        ] if matches!(&**submitted, ExpenseLifecycleEvent::ExpenseSubmitted { expense_id, .. } if *expense_id == automatic)
+          && matches!(&**approved, ExpenseLifecycleEvent::ExpenseApproved { expense_id, approver_id, automatic: true, .. } if *expense_id == automatic && *approver_id == owner)));
+        assert!(matches!(
+            organization.withdraw(automatic, owner, time).await,
+            Err(ExpenseTransitionError::Conflict)
+        ));
+
+        let pending = ExpenseId::new();
+        organization
+            .submit(pending, owner, submission, time, false)
+            .await?;
+        let current = organization.expense(pending).await?.unwrap();
+        let stale = organization.expense(pending).await?.unwrap();
+        let reason = "Please provide a receipt.";
+        organization
+            .record_review(
+                pending,
+                current,
+                approver,
+                ReviewDecision::Reject(reason.into()),
+                time,
+            )
+            .await?;
+        assert!(matches!(
+            organization
+                .record_review(pending, stale, approver, ReviewDecision::Approve, time)
+                .await,
+            Err(ExpenseTransitionError::Conflict)
+        ));
+        assert_eq!(
+            organization.expense(pending).await?.unwrap().status,
+            RequestStatus::Rejected {
+                reason: reason.into()
+            }
+        );
         Ok(())
     }
 

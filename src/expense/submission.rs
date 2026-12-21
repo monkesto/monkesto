@@ -1,7 +1,7 @@
 use super::{
     DepartmentId, ExpenseId,
     event::{Delivery, ExpenseLifecycleEvent, Submission},
-    store::WithdrawExpenseError,
+    store::ExpenseTransitionError,
 };
 use crate::{
     AppState,
@@ -48,11 +48,11 @@ pub(super) fn router(shutdown: CancellationToken) -> Router<AppState> {
         .layer(Extension(shutdown))
 }
 
-fn organization_id(raw: &str) -> Result<OrganizationId, StatusCode> {
+pub(super) fn organization_id(raw: &str) -> Result<OrganizationId, StatusCode> {
     raw.parse().map_err(|_| StatusCode::BAD_REQUEST)
 }
 
-async fn organization(
+pub(super) async fn organization(
     state: &AppState,
     id: OrganizationId,
 ) -> Result<crate::organization::Organization, StatusCode> {
@@ -99,6 +99,7 @@ struct FormContext {
     organization_name: String,
     departments: Vec<DepartmentChoice>,
     can_manage_departments: bool,
+    can_review: bool,
 }
 
 async fn form_context(
@@ -126,6 +127,14 @@ async fn form_context(
             crate::tracing::error!(%error, "failed to load organization membership");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
+    let can_review = super::current_member(role)
+        && !state
+            .expense_store
+            .organization(id)
+            .approver_departments(user.id)
+            .await
+            .map_err(super::review::server_error)?
+            .is_empty();
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(FormContext {
@@ -138,6 +147,7 @@ async fn form_context(
                 })
                 .collect(),
             can_manage_departments: super::admin_access(id, role).is_some(),
+            can_review,
         }),
     ))
 }
@@ -326,12 +336,28 @@ async fn submit(
         submission.receipt_file_ids.push(file_id);
     }
 
+    let auto_approve = match super::review::eligible_departments(&state, id, user.id).await {
+        Ok(departments) => departments.contains(&submission.department_id),
+        Err(error) => {
+            crate::tracing::error!(%error, "could not check automatic approval");
+            for receipt in submission.receipt_file_ids {
+                if let Err(error) = files.release_file(receipt, &reference).await {
+                    crate::tracing::warn!(%error, %receipt, "could not release receipt after submission check");
+                }
+            }
+            return Err(SubmitError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not check approver eligibility. The expense was not submitted.",
+            ));
+        }
+    };
     store
         .submit(
             expense_id,
             user.id,
             submission,
             DefaultTimeProvider.get_time(),
+            auto_approve,
         )
         .await
         .map_err(|error| {
@@ -361,9 +387,9 @@ async fn withdraw(
         .withdraw(expense_id, user.id, DefaultTimeProvider.get_time())
         .await
         .map_err(|error| match error {
-            WithdrawExpenseError::NotFound => StatusCode::NOT_FOUND,
-            WithdrawExpenseError::Conflict => StatusCode::CONFLICT,
-            WithdrawExpenseError::Store(error) => {
+            ExpenseTransitionError::NotFound => StatusCode::NOT_FOUND,
+            ExpenseTransitionError::Conflict => StatusCode::CONFLICT,
+            ExpenseTransitionError::Store(error) => {
                 crate::tracing::error!(%error, %expense_id, "failed to withdraw expense");
                 StatusCode::INTERNAL_SERVER_ERROR
             }
@@ -424,6 +450,12 @@ async fn events(
                         match event.into_inner() {
                             ExpenseLifecycleEvent::ExpenseWithdrawn { expense_id, .. } => {
                                 yield Event::default().event("ExpenseWithdrawn").json_data(serde_json::json!({ "id": expense_id.to_string() }))?;
+                            }
+                            ExpenseLifecycleEvent::ExpenseApproved { expense_id, .. } => {
+                                yield Event::default().event("ExpenseApproved").json_data(serde_json::json!({ "id": expense_id.to_string() }))?;
+                            }
+                            ExpenseLifecycleEvent::ExpenseRejected { expense_id, reason, .. } => {
+                                yield Event::default().event("ExpenseRejected").json_data(serde_json::json!({ "id": expense_id.to_string(), "reason": reason }))?;
                             }
                             ExpenseLifecycleEvent::ExpenseSubmitted { expense_id, timestamp, submission, .. } => {
                                 if !departments.contains_key(&submission.department_id) {

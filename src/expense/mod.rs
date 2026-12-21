@@ -2,6 +2,7 @@ mod commands;
 mod discovery;
 pub mod event;
 mod feed;
+mod review;
 pub mod store;
 mod submission;
 mod view;
@@ -23,7 +24,8 @@ id!(ExpenseId, Ident::new16());
 pub(crate) fn router(shutdown: CancellationToken, site_root: &str) -> Router<AppState> {
     feed::router(shutdown.clone())
         .merge(discovery::router(shutdown.clone()))
-        .merge(submission::router(shutdown))
+        .merge(submission::router(shutdown.clone()))
+        .merge(review::router(shutdown))
         .route(
             "/expense/{organization_id}/department/",
             get(view::department).post(commands::create_department_post),

@@ -13,7 +13,7 @@ use disintegrate::Event;
 
 #[derive(Clone, Debug, PartialEq, Eq, Event)]
 #[stream(DepartmentEvent, [DepartmentCreated, DepartmentApproverAssigned, DepartmentApproverRemoved])]
-#[stream(ExpenseLifecycleEvent, [ExpenseSubmitted, ExpenseWithdrawn])]
+#[stream(ExpenseLifecycleEvent, [ExpenseSubmitted, ExpenseWithdrawn, ExpenseApproved, ExpenseRejected])]
 pub enum ExpenseEvent {
     DepartmentCreated {
         #[id]
@@ -62,6 +62,29 @@ pub enum ExpenseEvent {
         requester_id: UserId,
         authority: Authority,
         timestamp: Timestamp,
+    },
+    ExpenseApproved {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        expense_id: ExpenseId,
+        #[id]
+        requester_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+        approver_id: UserId,
+        automatic: bool,
+    },
+    ExpenseRejected {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        expense_id: ExpenseId,
+        #[id]
+        requester_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+        reason: String,
     },
 }
 
@@ -178,6 +201,42 @@ impl From<ExpenseEvent> for StoredExpenseEvent {
                     requester_id: requester_id.to_string(),
                 }),
             ),
+            ExpenseEvent::ExpenseApproved {
+                organization_id,
+                expense_id,
+                requester_id,
+                authority,
+                timestamp,
+                approver_id,
+                automatic,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::ExpenseApproved(stored_expense_event::Approved {
+                    expense_id: expense_id.to_string(),
+                    requester_id: requester_id.to_string(),
+                    approver_id: approver_id.to_string(),
+                    automatic,
+                }),
+            ),
+            ExpenseEvent::ExpenseRejected {
+                organization_id,
+                expense_id,
+                requester_id,
+                authority,
+                timestamp,
+                reason,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::ExpenseRejected(stored_expense_event::Rejected {
+                    expense_id: expense_id.to_string(),
+                    requester_id: requester_id.to_string(),
+                    reason,
+                }),
+            ),
         };
         Self {
             organization_id: organization_id.to_string(),
@@ -252,6 +311,23 @@ impl TryFrom<StoredExpenseEvent> for ExpenseEvent {
                 timestamp,
                 expense_id: payload.expense_id.parse()?,
                 requester_id: payload.requester_id.parse()?,
+            },
+            Payload::ExpenseApproved(payload) => Self::ExpenseApproved {
+                organization_id,
+                authority,
+                timestamp,
+                expense_id: payload.expense_id.parse()?,
+                requester_id: payload.requester_id.parse()?,
+                approver_id: payload.approver_id.parse()?,
+                automatic: payload.automatic,
+            },
+            Payload::ExpenseRejected(payload) => Self::ExpenseRejected {
+                organization_id,
+                authority,
+                timestamp,
+                expense_id: payload.expense_id.parse()?,
+                requester_id: payload.requester_id.parse()?,
+                reason: payload.reason,
             },
         })
     }

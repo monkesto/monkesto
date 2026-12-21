@@ -199,6 +199,12 @@ Organization admins can assign current members as department approvers and
 remove assignments. Membership changes do not remove assignments. The
 department page shows when an assigned approver is no longer a member.
 
+Current members with active department approver assignments can open
+`/expense/{organization_id}/review/` to review requests and open receipts for
+their assigned departments. They can approve a pending request or reject it
+with a reason. Eligible submitters automatically approve their own requests
+as part of submission.
+
 Global admin status alone does not grant access.
 
 Run `npm run test:expense` for the Expense discovery reducer tests.
