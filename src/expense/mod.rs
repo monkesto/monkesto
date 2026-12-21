@@ -5,27 +5,33 @@ mod feed;
 pub mod store;
 mod view;
 
-use crate::AppState;
-use axum::{Router, routing::post};
+use crate::{
+    AppState, id,
+    id::Ident,
+    organization::{MembershipRole, OrganizationId},
+};
+use axum::{Router, routing::get};
 use tokio_util::sync::CancellationToken;
+
+id!(DepartmentId, Ident::new16());
 
 pub(crate) fn router(shutdown: CancellationToken, site_root: &str) -> Router<AppState> {
     feed::router(shutdown.clone())
         .merge(discovery::router(shutdown))
         .route(
-            "/expense/{organization_id}/mileage",
-            post(commands::record_mileage_post),
+            "/expense/{organization_id}/department/",
+            get(view::department).post(commands::create_department_post),
         )
         .merge(view::router(site_root))
 }
 
 /// Global administration does not confer membership in an organization's apps.
-async fn require_membership(
+async fn require_admin(
     state: &AppState,
     organization_id: crate::organization::OrganizationId,
     user_id: crate::authn::UserId,
-) -> Result<crate::organization::MembershipRole, axum::http::StatusCode> {
-    eligible_membership(
+) -> Result<(), axum::http::StatusCode> {
+    admin_access(
         organization_id,
         state
             .organization_service
@@ -36,7 +42,12 @@ async fn require_membership(
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR
             })?,
     )
+    .map(|_| ())
     .ok_or(axum::http::StatusCode::FORBIDDEN)
+}
+
+fn admin_access(org: OrganizationId, role: Option<MembershipRole>) -> Option<MembershipRole> {
+    eligible_membership(org, role).filter(|role| *role == MembershipRole::Admin)
 }
 
 /// Expense's eligibility policy. All organizations currently have Expense enabled.

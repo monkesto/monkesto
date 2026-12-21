@@ -1,18 +1,20 @@
-use super::event::ExpenseEvent;
+use super::{
+    DepartmentId,
+    event::{DepartmentEvent, ExpenseEvent},
+};
 use crate::authn::UserId;
 use crate::authority::{Actor, Authority};
 use crate::event_id::GetEventId;
-use crate::monkesto::expense::storage::StoredMileageRecorded;
+use crate::monkesto::expense::storage::StoredDepartmentCreated;
 use crate::organization::OrganizationId;
 use crate::time::Timestamp;
 use disintegrate::serde::prost::Prost;
 use disintegrate::{EventStore, StreamItem, StreamQuery, query};
 use disintegrate_postgres::{Error as StoreError, PgEventId, PgEventStore};
 use futures_util::{Stream, TryStreamExt};
-use rust_decimal::Decimal;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 
-type RawEventStore = PgEventStore<ExpenseEvent, Prost<ExpenseEvent, StoredMileageRecorded>>;
+type RawEventStore = PgEventStore<ExpenseEvent, Prost<ExpenseEvent, StoredDepartmentCreated>>;
 
 pub async fn open(database: &PgPool) -> Result<ExpenseEventStore, StoreError> {
     sqlx::query!("CREATE SCHEMA IF NOT EXISTS expense")
@@ -56,65 +58,61 @@ pub(super) struct OrganizationExpenseStore {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum RecordMileageError {
-    #[error("distance must be a positive decimal")]
-    InvalidDistance,
-    #[error("mileage write conflict")]
+pub(super) enum CreateDepartmentError {
+    #[error("department name must not be blank")]
+    InvalidName,
+    #[error("department write conflict")]
     Conflict,
-    #[error("failed to append mileage event")]
+    #[error("failed to append department event")]
     Store(#[source] StoreError),
 }
 
 impl OrganizationExpenseStore {
-    pub(super) async fn record_mileage(
+    pub(super) async fn create_department(
         &self,
         user_id: UserId,
-        mileage_id: String,
-        distance_miles: &str,
+        department_id: DepartmentId,
+        name: &str,
         timestamp: Timestamp,
-    ) -> Result<PgEventId, RecordMileageError> {
-        let distance = Decimal::from_str_exact(distance_miles)
-            .map_err(|_| RecordMileageError::InvalidDistance)?;
-        if distance <= Decimal::ZERO {
-            return Err(RecordMileageError::InvalidDistance);
+    ) -> Result<PgEventId, CreateDepartmentError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(CreateDepartmentError::InvalidName);
         }
 
         let organization_id = self.organization_id;
-        let mileage =
-            query!(ExpenseEvent; organization_id == organization_id, mileage_id == &mileage_id);
-        let event = ExpenseEvent::MileageRecorded {
+        let department = query!(DepartmentEvent; organization_id == organization_id, department_id == department_id);
+        let event = ExpenseEvent::DepartmentCreated {
             organization_id,
-            owner_id: user_id,
-            mileage_id,
+            department_id,
             authority: Authority::Direct(Actor::User(user_id)),
             timestamp,
-            distance_miles: distance.to_string(),
+            name: name.to_owned(),
         };
-        // Version zero requires this mileage ID to have no events yet.
+        // Version zero requires this department ID to have no events yet.
         let persisted = self
             .store
-            .append(vec![event], mileage, 0)
+            .append(vec![event], department, 0)
             .await
             .map_err(|error| match error {
-                StoreError::Concurrency => RecordMileageError::Conflict,
+                StoreError::Concurrency => CreateDepartmentError::Conflict,
                 StoreError::Database(ref error)
                     if error
                         .as_database_error()
                         .is_some_and(|error| error.code().as_deref() == Some("40001")) =>
                 {
-                    RecordMileageError::Conflict
+                    CreateDepartmentError::Conflict
                 }
-                error => RecordMileageError::Store(error),
+                error => CreateDepartmentError::Store(error),
             })?;
         Ok(persisted.event_id())
     }
 
-    pub(super) fn mileage_events(
+    pub(super) fn department_events(
         &self,
-        owner: Option<UserId>,
         after: PgEventId,
-    ) -> impl Stream<Item = Result<StreamItem<PgEventId, ExpenseEvent>, StoreError>> + '_ {
-        let query = mileage_query(self.organization_id, owner).change_origin(after);
+    ) -> impl Stream<Item = Result<StreamItem<PgEventId, DepartmentEvent>, StoreError>> + '_ {
+        let query = department_query(self.organization_id).change_origin(after);
         async_stream::try_stream! {
             let mut events = self.store.stream(&query);
             while let Some(event) = events.try_next().await? {
@@ -124,14 +122,8 @@ impl OrganizationExpenseStore {
     }
 }
 
-fn mileage_query(
-    organization_id: OrganizationId,
-    owner: Option<UserId>,
-) -> StreamQuery<PgEventId, ExpenseEvent> {
-    match owner {
-        Some(owner) => query!(ExpenseEvent; organization_id == organization_id, owner_id == owner),
-        None => query!(ExpenseEvent; organization_id == organization_id),
-    }
+fn department_query(organization_id: OrganizationId) -> StreamQuery<PgEventId, DepartmentEvent> {
+    query!(DepartmentEvent; organization_id == organization_id)
 }
 
 #[cfg(test)]
@@ -139,71 +131,24 @@ mod tests {
     use super::*;
     use disintegrate::PersistedEvent;
 
-    #[sqlx::test(migrations = false)]
-    #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]
-    async fn replays_mileage_with_metadata(database: PgPool) -> Result<(), StoreError> {
-        let store = open(&database).await?;
-        let organization_id = crate::organization::OrganizationId::new();
-        let owner_id = UserId::new();
-        let other_owner = UserId::new();
-
-        let mileage = |owner_id, mileage_id: &str| ExpenseEvent::MileageRecorded {
-            organization_id,
-            owner_id,
-            mileage_id: mileage_id.to_owned(),
-            authority: Authority::Direct(Actor::System),
-            timestamp: Timestamp(chrono::DateTime::UNIX_EPOCH),
-            distance_miles: "12.5".to_owned(),
-        };
-        let expected = mileage(owner_id, "m1");
-        let appended = store
-            .0
-            .append_without_validation(vec![mileage(other_owner, "m2"), expected.clone()])
-            .await?;
-
-        let scoped = store.organization(organization_id);
-        let replay: Vec<_> = scoped
-            .mileage_events(Some(owner_id), 0)
-            .try_collect()
-            .await?;
-        let [StreamItem::Event(event), StreamItem::End(_)] = replay.as_slice() else {
-            panic!("expected one event for the owner, got {replay:?}");
-        };
-        assert_eq!(event.id(), appended[1].id());
-        assert_eq!(**event, expected);
-
-        Ok(())
-    }
-
     #[test]
-    fn admins_see_only_their_organization_and_members_only_their_own_mileage() {
+    fn department_queries_are_organization_scoped() {
         let org = OrganizationId::new();
-        let other_org = OrganizationId::new();
-        let user = UserId::new();
-        let other_user = UserId::new();
-        let event = |org, owner| {
+        let event = |organization_id| {
             PersistedEvent::new(
                 10,
-                ExpenseEvent::MileageRecorded {
-                    organization_id: org,
-                    owner_id: owner,
-                    mileage_id: "mileage".to_owned(),
-                    authority: Authority::Direct(Actor::User(owner)),
+                DepartmentEvent::DepartmentCreated {
+                    organization_id,
+                    department_id: DepartmentId::new(),
+                    authority: Authority::Direct(Actor::System),
                     timestamp: Timestamp(chrono::DateTime::UNIX_EPOCH),
-                    distance_miles: "12".to_owned(),
+                    name: "Hospitality".into(),
                 },
             )
         };
-        let admin = mileage_query(org, None);
-        let member = mileage_query(org, Some(user));
-        assert!(admin.matches(&event(org, user)));
-        assert!(admin.matches(&event(org, other_user)));
-        assert!(!admin.matches(&event(other_org, user)));
-        assert!(!admin.matches(&event(other_org, other_user)));
-        assert!(member.matches(&event(org, user)));
-        assert!(!member.matches(&event(org, other_user)));
-        assert!(!member.matches(&event(other_org, user)));
-        assert!(!member.matches(&event(other_org, other_user)));
-        assert!(!admin.change_origin(10).matches(&event(org, user)));
+        let query = department_query(org);
+        assert!(query.matches(&event(org)));
+        assert!(!query.matches(&event(OrganizationId::new())));
+        assert!(!query.change_origin(10).matches(&event(org)));
     }
 }

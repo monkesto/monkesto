@@ -1,179 +1,168 @@
 import { fromJsonString } from "@bufbuild/protobuf";
-import { timestampDate } from "@bufbuild/protobuf/wkt";
 import { on, type Handle } from "@remix-run/component";
-import { MileageRecordedSchema, type MileageRecorded } from "../../../target/proto/monkesto/expense/expense_pb";
+import { DepartmentCreatedSchema, type DepartmentCreated } from "../../../target/proto/monkesto/expense/expense_pb";
 
-const recordedAt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-export function ExpensePage(handle: Handle<{ organizationId: string; onAccessLost: () => void }>) {
+export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
   const organizationId = handle.props.organizationId;
-  const mileageHistory = new Map<string, MileageRecorded>();
+  const departments = new Map<string, DepartmentCreated>();
   let feed: EventSource | undefined;
   let connection = 0;
   let availability: "connecting" | "open" | "unavailable" = "connecting";
-  let feedStatus = "Connecting to the mileage feed…";
-  let recordStatus = "";
-  let recording = false;
+  let feedStatus = "Connecting to the department feed…";
+  let createStatus = "";
+  let creating = false;
 
   function showUnavailableFeed() {
-    mileageHistory.clear();
-    feedStatus = "Mileage feed unavailable.";
+    departments.clear();
+    feedStatus = "Department feed unavailable.";
     availability = "unavailable";
     handle.update();
   }
 
-  async function connect() {
+  function connect() {
     const current = ++connection;
-    feed?.close(); mileageHistory.clear(); recordStatus = "";
-    availability = "connecting"; feedStatus = "Loading mileage…"; handle.update();
-    if (!organizationId) {
-      availability = "unavailable"; feedStatus = "Open Expense for an organization to record mileage."; handle.update(); return;
-    }
-    try {
-      const response = await fetch(`/expense/${encodeURIComponent(organizationId)}/access`, { cache: "no-store", signal: handle.signal });
-      if (current !== connection || handle.signal.aborted) return;
-      if (!response.ok) {
-        showUnavailableFeed();
-        feedStatus = response.status === 403 ? "You no longer have access to this organization's expenses." : "Could not open the mileage feed. Sign in or reload to try again.";
-        if (response.status === 403) handle.props.onAccessLost();
-        handle.update(); return;
-      }
-      const context = await response.json() as { access: string };
-      if (current !== connection || handle.signal.aborted) return;
-      const source = new EventSource(`/expense/${encodeURIComponent(organizationId)}/events?access=${encodeURIComponent(context.access)}`);
-      feed = source;
-      source.addEventListener("open", () => {
-        if (current !== connection) return;
-        availability = "open"; feedStatus = ""; handle.update();
-      });
-      source.addEventListener("MileageRecorded", raw => {
-        if (current !== connection) return;
-        try {
-          const mileage = fromJsonString(MileageRecordedSchema, (raw as MessageEvent<string>).data, { ignoreUnknownFields: true });
-          mileageHistory.set(mileage.id, mileage); feedStatus = "";
-        } catch { feedStatus = "Could not read a mileage update."; }
+    feed?.close();
+    departments.clear();
+    availability = "connecting";
+    feedStatus = "Loading departments…";
+    handle.update();
+
+    const source = new EventSource(`/expense/${encodeURIComponent(organizationId)}/department/events`);
+    feed = source;
+    source.addEventListener("open", () => {
+      if (current !== connection) return;
+      departments.clear();
+      availability = "open"; feedStatus = ""; handle.update();
+    });
+    source.addEventListener("DepartmentCreated", raw => {
+      if (current !== connection) return;
+      try {
+        const department = fromJsonString(DepartmentCreatedSchema, (raw as MessageEvent<string>).data, { ignoreUnknownFields: true });
+        departments.set(department.id, department); feedStatus = "";
+      } catch { feedStatus = "Could not read a department update."; }
+      handle.update();
+    });
+    source.addEventListener("reset", () => {
+      if (current !== connection) return;
+      connect();
+    });
+    source.addEventListener("access-ended", () => {
+      if (current !== connection) return;
+      source.close(); connection++;
+      showUnavailableFeed();
+      feedStatus = "Only organization admins can manage departments.";
+      handle.update();
+    });
+    source.addEventListener("session-ended", () => {
+      if (current !== connection) return;
+      source.close(); connection++; departments.clear(); createStatus = "";
+      availability = "unavailable"; feedStatus = "Your session ended. Sign in to continue."; handle.update();
+    });
+    source.addEventListener("error", () => {
+      if (current !== connection) return;
+      if (source.readyState === EventSource.CLOSED) showUnavailableFeed();
+      else {
+        departments.clear();
+        availability = "connecting";
+        feedStatus = "Reconnecting to the department feed…";
         handle.update();
-      });
-      source.addEventListener("reset", () => {
-        if (current !== connection) return;
-        source.close(); void connect();
-      });
-      source.addEventListener("session-ended", () => {
-        if (current !== connection) return;
-        source.close(); connection++; mileageHistory.clear(); recordStatus = "";
-        availability = "unavailable"; feedStatus = "Your session ended. Sign in to continue."; handle.update();
-      });
-      source.addEventListener("error", () => {
-        if (current !== connection) return;
-        if (source.readyState === EventSource.CLOSED) showUnavailableFeed();
-        else { feedStatus = "Reconnecting to the mileage feed…"; handle.update(); }
-      });
-    } catch {
-      if (current === connection && !handle.signal.aborted) showUnavailableFeed();
-    }
+      }
+    });
   }
 
   handle.queueTask(() => {
     if (handle.signal.aborted) return;
-    void connect();
+    connect();
     handle.signal.addEventListener("abort", () => { connection++; feed?.close(); }, { once: true });
   });
 
-  const recordMileage = on<HTMLFormElement, "submit">("submit", async (event) => {
+  const createDepartment = on<HTMLFormElement, "submit">("submit", async (event) => {
     event.preventDefault();
-    if (recording) return;
+    if (creating) return;
 
     const form = event.currentTarget;
-    const distance = new FormData(form).get("distance_miles");
-    if (typeof distance !== "string") return;
+    const name = new FormData(form).get("name");
+    if (typeof name !== "string") return;
 
-    recording = true;
-    recordStatus = "Recording mileage…";
+    creating = true;
+    createStatus = "Adding department…";
     handle.update();
 
     try {
       const response = await fetch(form.action, {
         method: form.method,
-        body: new URLSearchParams({ distance_miles: distance.trim() }),
+        body: new URLSearchParams({ name: name.trim() }),
         signal: handle.signal,
       });
 
       if (response.ok) {
         form.reset();
-        recordStatus = "Mileage recorded.";
+        createStatus = "Department added.";
       } else if (response.status === 400) {
-        recordStatus = "Enter a positive decimal distance.";
-      } else if (response.status === 401) {
+        createStatus = "Enter a department name.";
+      } else if (response.status === 401 || response.status === 403) {
         feed?.close();
         showUnavailableFeed();
       } else {
-        recordStatus = "Could not record mileage.";
+        createStatus = "Could not add the department.";
       }
     } catch {
-      recordStatus = "Could not confirm that mileage was recorded.";
+      createStatus = "Could not confirm that the department was added.";
     } finally {
-      recording = false;
+      creating = false;
       if (!handle.signal.aborted) handle.update();
     }
   });
 
   return () => (
-    <section className="max-w-md space-y-6">
-      <h2 className="text-2xl font-semibold">Mileage</h2>
+    <main className="mx-auto max-w-2xl space-y-6 px-4 py-8">
+      <header className="space-y-2">
+        <a href={`/expense/${encodeURIComponent(organizationId)}/`} className="text-sm underline">Back to Expense</a>
+        <h1 className="text-3xl font-semibold">Departments</h1>
+      </header>
 
       <form
-        action={`/expense/${encodeURIComponent(organizationId)}/mileage`}
+        action={`/expense/${encodeURIComponent(organizationId)}/department/`}
         method="post"
         className="space-y-3"
         hidden={availability !== "open"}
-        mix={recordMileage}
+        mix={createDepartment}
       >
-        <label htmlFor="distance-miles" className="block font-medium">Distance (miles)</label>
+        <label htmlFor="department-name" className="block font-medium">Department name</label>
         <input
-          id="distance-miles"
-          name="distance_miles"
+          id="department-name"
+          name="name"
           type="text"
-          inputMode="decimal"
           autoComplete="off"
           className="block w-full rounded-md border border-gray-400 px-3 py-2"
-          readOnly={recording}
+          readOnly={creating}
           required
         />
         <button
           type="submit"
           className="rounded-md bg-indigo-600 px-4 py-2 font-medium text-white disabled:opacity-50"
-          disabled={recording}
+          disabled={creating}
         >
-          Record mileage
+          Add department
         </button>
-        <p role="status">{recordStatus}</p>
+        <p role="status">{createStatus}</p>
       </form>
 
-      <section aria-labelledby="mileage-history-heading" className="space-y-2">
-        <h2 id="mileage-history-heading" className="text-lg font-semibold">Mileage history</h2>
+      <section aria-labelledby="department-list-heading" className="space-y-2">
+        <h2 id="department-list-heading" className="text-lg font-semibold">Department list</h2>
         <p role="status">{feedStatus}</p>
         {availability === "unavailable" && organizationId && (
           <a href="/signin?next=%2Fexpense%2F" className="underline">Sign in to Monkesto</a>
         )}
-        {availability === "open" && mileageHistory.size === 0 && <p>No mileage recorded yet.</p>}
-        {mileageHistory.size > 0 && (
+        {availability === "open" && departments.size === 0 && <p>No departments yet.</p>}
+        {departments.size > 0 && (
           <ul className="divide-y divide-gray-200 dark:divide-gray-700">
-            {Array.from(mileageHistory.values()).reverse().map((mileage) => {
-              const timestamp = mileage.timestamp && timestampDate(mileage.timestamp);
-              return (
-                <li key={mileage.id} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2">
-                  <span className="font-medium">{mileage.distanceMiles} mi</span>
-                  {timestamp && (
-                    <time dateTime={timestamp.toISOString()} className="text-sm text-gray-600 dark:text-gray-300">
-                      {recordedAt.format(timestamp)}
-                    </time>
-                  )}
-                </li>
-              );
-            })}
+            {[...departments.values()].map(department => (
+              <li key={department.id} className="py-2">{department.name}</li>
+            ))}
           </ul>
         )}
       </section>
-    </section>
+    </main>
   );
 }

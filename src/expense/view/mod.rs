@@ -1,4 +1,9 @@
+use crate::{AppState, authn::AuthSession, organization::OrganizationId};
 use axum::{Router, middleware::map_response, response::Html, routing::get};
+use axum::{
+    extract::{Path as RoutePath, State},
+    http::{StatusCode, header},
+};
 use std::path::Path;
 use tower_http::services::ServeFile;
 
@@ -15,6 +20,22 @@ pub(super) fn router<S: Clone + Send + Sync + 'static>(site_root: &str) -> Route
 
 async fn bootstrap() -> Html<&'static str> {
     Html(include_str!("bootstrap.html"))
+}
+
+pub(super) async fn department(
+    session: AuthSession,
+    State(state): State<AppState>,
+    RoutePath(organization_id): RoutePath<String>,
+) -> Result<impl axum::response::IntoResponse, StatusCode> {
+    let user = session.user.ok_or(StatusCode::UNAUTHORIZED)?;
+    let organization_id: OrganizationId = organization_id
+        .parse()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    super::require_admin(&state, organization_id, user.id).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        bootstrap().await,
+    ))
 }
 
 #[cfg(test)]

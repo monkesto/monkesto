@@ -1,5 +1,6 @@
 import { createRoot } from "@remix-run/component";
 import { ExpenseApp } from "./app";
+import { DepartmentPage } from "./page";
 
 const expenseScope = new URL("/expense/", location.origin).href;
 void navigator.serviceWorker?.getRegistration(expenseScope).then((registration) => {
@@ -9,4 +10,10 @@ void navigator.serviceWorker?.getRegistration(expenseScope).then((registration) 
 // The old worker's HTML can load this bundle before the tab leaves its scope.
 const container = document.getElementById("expense") ?? document.body;
 container.replaceChildren();
-createRoot(container).render(<ExpenseApp />);
+const root = createRoot(container);
+const departmentRoute = /^\/expense\/([^/]+)\/department\/$/.exec(location.pathname);
+if (departmentRoute) {
+  root.render(<DepartmentPage organizationId={decodeURIComponent(departmentRoute[1])} />);
+} else {
+  root.render(<ExpenseApp />);
+}

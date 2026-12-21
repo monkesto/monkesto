@@ -1,91 +1,33 @@
-use super::{event::ExpenseEvent, store::OrganizationExpenseStore};
+use super::{admin_access, event::DepartmentEvent, store::OrganizationExpenseStore};
 use crate::AppState;
-use crate::authn::{AuthSession, UserId};
-use crate::monkesto::expense::MileageRecorded;
-use crate::organization::{MembershipRole, OrganizationId};
-use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use crate::authn::AuthSession;
+use crate::monkesto::expense::DepartmentCreated;
+use crate::organization::OrganizationId;
+use axum::extract::{Extension, Path, State};
+use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::{BoxError, Router, routing::get};
 use disintegrate::StreamItem;
-use disintegrate_postgres::PgEventId;
 use futures_util::{Stream, StreamExt, TryStreamExt};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-static MILEAGE_RECORDED_DESCRIPTOR: LazyLock<MessageDescriptor> = LazyLock::new(|| {
+static DEPARTMENT_CREATED_DESCRIPTOR: LazyLock<MessageDescriptor> = LazyLock::new(|| {
     DescriptorPool::decode(
         include_bytes!(concat!(env!("OUT_DIR"), "/monkesto-descriptors.bin")).as_slice(),
     )
     .expect("valid compiled Monkesto protobuf descriptors")
-    .get_message_by_name("monkesto.expense.MileageRecorded")
-    .expect("compiled MileageRecorded descriptor")
+    .get_message_by_name("monkesto.expense.DepartmentCreated")
+    .expect("compiled DepartmentCreated descriptor")
 });
-
-#[derive(Deserialize)]
-struct FeedQuery {
-    after: Option<String>,
-    access: Option<String>,
-}
-
-fn mileage_owner(role: MembershipRole, user_id: UserId) -> Option<UserId> {
-    match role {
-        MembershipRole::Admin => None,
-        MembershipRole::Member | MembershipRole::Pending => Some(user_id),
-    }
-}
 
 pub(crate) fn router(shutdown: CancellationToken) -> Router<AppState> {
     Router::new()
-        .route("/expense/{organization_id}/access", get(access_context))
-        .route("/expense/{organization_id}/events", get(events))
+        .route("/expense/{organization_id}/department/events", get(events))
         .layer(Extension(shutdown))
-}
-
-fn access_key(org: OrganizationId, user: UserId, revision: PgEventId) -> String {
-    hex::encode(Sha256::digest(
-        format!("{org}:{user}:{revision}").as_bytes(),
-    ))
-}
-
-#[derive(Serialize)]
-struct AccessContext {
-    access: String,
-}
-
-async fn access_context(
-    session: AuthSession,
-    State(state): State<AppState>,
-    Path(org): Path<String>,
-) -> Result<impl IntoResponse, StatusCode> {
-    let user = session.user.ok_or(StatusCode::UNAUTHORIZED)?;
-    let org = org.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
-    let (role, revision) = state
-        .organization_service
-        .membership_access(org, user.id)
-        .await
-        .map_err(|error| {
-            crate::tracing::error!(%error, "failed to check expense access");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    super::eligible_membership(org, role).ok_or(StatusCode::FORBIDDEN)?;
-    Ok((
-        [(header::CACHE_CONTROL, "private, no-store")],
-        axum::Json(AccessContext {
-            access: access_key(org, user.id, revision),
-        }),
-    ))
-}
-
-fn invalid_access(cursor: PgEventId, expected: Option<&str>, current: Option<&str>) -> bool {
-    current.is_none()
-        || expected.is_some_and(|old| Some(old) != current)
-        || (cursor > 0 && expected.is_none())
 }
 
 async fn events(
@@ -93,8 +35,6 @@ async fn events(
     State(state): State<AppState>,
     Path(organization_id): Path<String>,
     Extension(shutdown): Extension<CancellationToken>,
-    headers: HeaderMap,
-    Query(FeedQuery { after, access }): Query<FeedQuery>,
 ) -> Result<impl IntoResponse, StatusCode> {
     let guard = state
         .authn_service
@@ -106,42 +46,16 @@ async fn events(
     let organization_id: OrganizationId = organization_id
         .parse()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    let (role, revision) = state
-        .organization_service
-        .membership_access(organization_id, user.id)
-        .await
-        .map_err(|error| {
-            crate::tracing::error!(%error, "failed to check expense access");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    let role = super::eligible_membership(organization_id, role).ok_or(StatusCode::FORBIDDEN)?;
-    let scope_access = access_key(organization_id, user.id, revision);
-    let owner = mileage_owner(role, user.id);
-    // EventSource keeps the original URL and updates this header on reconnect.
-    let cursor = match headers.get("last-event-id") {
-        Some(value) => value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?,
-        None => after.as_deref().unwrap_or("0"),
-    };
-    let cursor = cursor
-        .parse::<PgEventId>()
-        .ok()
-        .filter(|id| *id >= 0)
-        .ok_or(StatusCode::BAD_REQUEST)?;
+    super::require_admin(&state, organization_id, user.id).await?;
 
     let stream = crate::authn::stream::guard_stream(
         stream_events(
             state.expense_store.organization(organization_id),
-            cursor,
-            owner,
-            access,
-            scope_access,
             move || {
                 let service = state.organization_service.clone();
                 async move {
-                    let (role, revision) =
-                        service.membership_access(organization_id, user.id).await?;
-                    Ok(super::eligible_membership(organization_id, role)
-                        .map(|_| access_key(organization_id, user.id, revision)))
+                    let role = service.membership(organization_id, user.id).await?;
+                    Ok(admin_access(organization_id, role).is_some())
                 }
             },
         ),
@@ -156,28 +70,23 @@ async fn events(
 
 fn stream_events<F, Fut>(
     store: OrganizationExpenseStore,
-    mut cursor: PgEventId,
-    owner: Option<UserId>,
-    mut expected_access: Option<String>,
-    scope_access: String,
     mut check_access: F,
 ) -> impl Stream<Item = Result<Event, BoxError>> + Send
 where
     F: FnMut() -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = Result<Option<String>, BoxError>> + Send,
+    Fut: std::future::Future<Output = Result<bool, BoxError>> + Send,
 {
     async_stream::try_stream! {
-        // Let EventSource open even when there is no mileage to replay.
+        // Replay from zero on every connection, including EventSource reconnects.
+        let mut cursor = 0;
         yield Event::default().comment("connected");
-
         'poll: loop {
-            let current_access = check_access().await?;
-            if invalid_access(cursor, expected_access.as_deref(), current_access.as_deref()) || current_access.as_deref() != Some(scope_access.as_str()) {
-                yield Event::default().event("reset").data("{}"); break;
+            if !check_access().await? {
+                yield Event::default().event("access-ended").data("{}");
+                break;
             }
-            expected_access = current_access;
             let mut batch_size = 0;
-            let events = store.mileage_events(owner, cursor);
+            let events = store.department_events(cursor);
             futures_util::pin_mut!(events);
             while let Some(item) = events.try_next().await? {
                 if let StreamItem::End(head) = item && cursor > head {
@@ -186,25 +95,24 @@ where
                 if let StreamItem::Event(event) = item {
                     batch_size += 1;
                     cursor = event.id();
-                    let ExpenseEvent::MileageRecorded {
-                        organization_id, owner_id, authority, mileage_id, distance_miles, timestamp, ..
+                    let DepartmentEvent::DepartmentCreated {
+                        organization_id, authority, department_id, name, timestamp, ..
                     } = event.into_inner();
-                    let message = MileageRecorded {
+                    let message = DepartmentCreated {
                         organization_id: organization_id.to_string(),
-                        owner_id: owner_id.to_string(),
                         timestamp: Some(prost_types::Timestamp {
                             seconds: timestamp.timestamp(),
                             nanos: timestamp.timestamp_subsec_nanos() as i32,
                         }),
                         authority: Some(authority.into()),
-                        id: mileage_id,
-                        distance_miles,
+                        id: department_id.to_string(),
+                        name,
                     };
-                    let mut payload = DynamicMessage::new(MILEAGE_RECORDED_DESCRIPTOR.clone());
+                    let mut payload = DynamicMessage::new(DEPARTMENT_CREATED_DESCRIPTOR.clone());
                     payload.transcode_from(&message)?;
                     yield Event::default()
                         .id(cursor.to_string())
-                        .event("MileageRecorded")
+                        .event("DepartmentCreated")
                         .json_data(payload)?;
                     if batch_size == 64 { break; }
                 }
@@ -217,212 +125,62 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+mod scope_tests {
     use super::*;
-    use crate::expense::store;
-    use crate::time::Timestamp;
-    use axum::body::BodyDataStream;
-    use sqlx::PgPool;
-    use tokio::time::timeout;
+    use crate::{authn::UserId, organization::MembershipRole};
 
     #[sqlx::test(migrations = false)]
     #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]
-    async fn scopes_replay_and_live_events_to_the_viewer(
-        database: PgPool,
-    ) -> Result<(), axum::BoxError> {
-        let store = store::open(&database).await?;
-        let organization_id = OrganizationId::new();
-        let owner_id: UserId = "zk8m3p5q7r2n4v6x".parse()?;
-        let other_owner: UserId = "yj7l2o4p6q8s0u1w".parse()?;
-        let timestamp = Timestamp("2026-11-29T12:00:00.125Z".parse()?);
-        let scoped = store.organization(organization_id);
-        let first = scoped
-            .record_mileage(owner_id, "m0".into(), "12.5", timestamp)
-            .await?;
-        let second = scoped
-            .record_mileage(other_owner, "m3".into(), "12.5", timestamp)
-            .await?;
-        let third = scoped
-            .record_mileage(owner_id, "m1".into(), "12.5", timestamp)
-            .await?;
-        store
-            .organization(OrganizationId::new())
-            .record_mileage(owner_id, "foreign".into(), "99", timestamp)
-            .await?;
-
-        let [mut admin, mut owner] = [None, Some(owner_id)].map(|viewer| {
-            Sse::new(stream_events(
-                scoped.clone(),
-                first,
-                viewer,
-                Some("test".to_owned()),
-                "test".to_owned(),
-                || std::future::ready(Ok(Some("test".to_owned()))),
-            ))
-            .into_response()
-            .into_body()
-            .into_data_stream()
-        });
-        for body in [&mut admin, &mut owner] {
-            let connected = timeout(Duration::from_secs(5), body.try_next())
-                .await??
-                .expect("initial SSE comment");
-            assert_eq!(connected.as_ref(), b": connected\n\n");
-        }
-        assert_next_mileage_event(&mut admin, second, "m3", other_owner, organization_id).await?;
-        assert_next_mileage_event(&mut admin, third, "m1", owner_id, organization_id).await?;
-        assert_next_mileage_event(&mut owner, third, "m1", owner_id, organization_id).await?;
-
-        let first_live = scoped
-            .record_mileage(other_owner, "m2".into(), "12.5", timestamp)
-            .await?;
-        let second_live = scoped
-            .record_mileage(owner_id, "m4".into(), "12.5", timestamp)
-            .await?;
-        assert_next_mileage_event(&mut admin, first_live, "m2", other_owner, organization_id)
-            .await?;
-        assert_next_mileage_event(&mut admin, second_live, "m4", owner_id, organization_id).await?;
-        assert_next_mileage_event(&mut owner, second_live, "m4", owner_id, organization_id).await?;
-        // A replay backlog cannot postpone authorization checks beyond one batch.
-        for n in 0..70 {
-            scoped
-                .record_mileage(owner_id, format!("bulk{n}"), "12.5", timestamp)
-                .await?;
-        }
-        let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = checks.clone();
-        let replay = stream_events(
-            scoped.clone(),
-            0,
-            None,
-            Some("before".to_owned()),
-            "before".to_owned(),
-            move || {
-                let key = if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                    "before"
-                } else {
-                    "after"
-                };
-                std::future::ready(Ok(Some(key.to_owned())))
-            },
-        );
-        let bytes = timeout(
-            Duration::from_secs(3),
-            axum::body::to_bytes(Sse::new(replay).into_response().into_body(), 1_000_000),
-        )
-        .await??;
-        let body = std::str::from_utf8(&bytes)?;
-        assert_eq!(body.matches("event: MileageRecorded").count(), 64);
-        assert!(body.contains("event: reset"));
-        assert_eq!(checks.load(std::sync::atomic::Ordering::SeqCst), 2);
-
-        // Offline resumes and a changed scope during connection setup reset before data.
-        for (cursor, expected, scope_key) in [(first, "before", "after"), (0, "after", "before")] {
-            let replay = stream_events(
-                scoped.clone(),
-                cursor,
-                None,
-                Some(expected.to_owned()),
-                scope_key.to_owned(),
-                || std::future::ready(Ok(Some("after".to_owned()))),
-            );
-            let bytes = timeout(
-                Duration::from_secs(3),
-                axum::body::to_bytes(Sse::new(replay).into_response().into_body(), 4096),
-            )
-            .await??;
-            let body = std::str::from_utf8(&bytes)?;
-            assert!(body.contains("event: reset"));
-            assert!(!body.contains("event: MileageRecorded"));
-        }
-
-        // Access removal is checked even when Expense has no further events.
-        let mut checks = 0;
-        let idle = stream_events(
-            store.organization(OrganizationId::new()),
-            0,
-            Some(owner_id),
-            Some("before".to_owned()),
-            "before".to_owned(),
-            move || {
-                checks += 1;
-                std::future::ready(Ok(if checks == 1 {
-                    Some("before".to_owned())
-                } else {
-                    None
-                }))
-            },
-        );
-        let bytes = timeout(
-            Duration::from_secs(3),
-            axum::body::to_bytes(Sse::new(idle).into_response().into_body(), 4096),
-        )
-        .await??;
-        assert!(std::str::from_utf8(&bytes)?.contains("event: reset"));
-        Ok(())
-    }
-
-    async fn assert_next_mileage_event(
-        body: &mut BodyDataStream,
-        event_id: PgEventId,
-        mileage_id: &str,
-        user_id: UserId,
-        organization_id: OrganizationId,
+    async fn replays_departments_for_one_organization_and_closes_on_access_loss(
+        database: sqlx::PgPool,
     ) -> Result<(), BoxError> {
-        let event = timeout(Duration::from_secs(5), body.try_next())
-            .await??
-            .expect("mileage event");
-        let header = format!("id: {event_id}\nevent: MileageRecorded\ndata: ");
-        let data = std::str::from_utf8(&event)?
-            .strip_prefix(&header)
-            .and_then(|event| event.strip_suffix("\n\n"))
-            .expect("SSE MileageRecorded framing");
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(data)?,
-            serde_json::json!({
-                "timestamp": "2026-11-29T12:00:00.125Z",
-                "authority": { "direct": { "user": user_id.to_string() } },
-                "id": mileage_id,
-                "distanceMiles": "12.5",
-                "organizationId": organization_id.to_string(),
-                "ownerId": user_id.to_string(),
-            }),
-        );
+        use crate::{
+            expense::{DepartmentId, store},
+            time::Timestamp,
+        };
+
+        let store = store::open(&database).await?;
+        let scoped = store.organization(OrganizationId::new());
+        let other = store.organization(OrganizationId::new());
+        let user = UserId::new();
+        let time = Timestamp(chrono::DateTime::UNIX_EPOCH);
+        let first = DepartmentId::new();
+        let second = DepartmentId::new();
+        scoped
+            .create_department(user, first, " Hospitality ", time)
+            .await?;
+        other
+            .create_department(user, DepartmentId::new(), "Foreign", time)
+            .await?;
+        scoped
+            .create_department(user, second, "Hospitality", time)
+            .await?;
+
+        let mut allowed = true;
+        let stream = stream_events(scoped, move || {
+            std::future::ready(Ok(std::mem::take(&mut allowed)))
+        });
+        let body = tokio::time::timeout(
+            Duration::from_secs(5),
+            axum::body::to_bytes(Sse::new(stream).into_response().into_body(), 8192),
+        )
+        .await??;
+        let body = std::str::from_utf8(&body)?;
+        assert_eq!(body.matches("event: DepartmentCreated").count(), 2);
+        assert_eq!(body.matches(r#""name":"Hospitality""#).count(), 2);
+        assert!(body.contains(&first.to_string()));
+        assert!(body.contains(&second.to_string()));
+        assert!(!body.contains("Foreign"));
+        assert!(body.contains("event: access-ended"));
         Ok(())
     }
-}
-
-#[cfg(test)]
-mod scope_tests {
-    use super::*;
 
     #[test]
-    fn stale_missing_or_revoked_access_cannot_resume() {
-        assert!(!invalid_access(0, None, Some("current")));
-        assert!(!invalid_access(10, Some("current"), Some("current")));
-        assert!(invalid_access(10, None, Some("current")));
-        assert!(invalid_access(10, Some("previous"), Some("current")));
-        assert!(invalid_access(0, Some("previous"), Some("current")));
-        assert!(invalid_access(0, Some("current"), None));
-    }
-
-    #[test]
-    fn access_revisions_are_bound_to_user_and_organization() {
+    fn department_access_requires_organization_admin() {
         let org = OrganizationId::new();
-        let user = UserId::new();
-        assert_ne!(access_key(org, user, 5), access_key(org, user, 6));
-        assert_ne!(
-            access_key(org, user, 5),
-            access_key(OrganizationId::new(), user, 5)
-        );
-        assert_ne!(access_key(org, user, 5), access_key(org, UserId::new(), 5));
-    }
-
-    #[test]
-    fn mileage_owner_depends_on_role() {
-        let user = UserId::new();
-        assert_eq!(mileage_owner(MembershipRole::Admin, user), None);
-        assert_eq!(mileage_owner(MembershipRole::Member, user), Some(user));
-        assert_eq!(mileage_owner(MembershipRole::Pending, user), Some(user));
+        assert!(admin_access(org, Some(MembershipRole::Admin)).is_some());
+        assert!(admin_access(org, Some(MembershipRole::Member)).is_none());
+        assert!(admin_access(org, Some(MembershipRole::Pending)).is_none());
+        assert!(admin_access(org, None).is_none());
     }
 }

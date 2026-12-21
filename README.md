@@ -176,27 +176,16 @@ messages and once per second while idle. Logout, expiry, or replacement of that
 session sends `session-ended` and closes the connection. Clients clear their data
 and show sign-in without reconnecting. Other login sessions are unaffected.
 
-Expense mileage APIs are scoped to `/expense/{organization_id}/mileage` and
-`/expense/{organization_id}/events`. Both require a current membership in an
-organization that has not been deleted. Members see their own mileage;
-organization admins see that organization's mileage. Global-admin status alone
-provides no Expense access. The existing page can be opened directly at
-`/expense/{organization_id}/`. The picker at `/expense/` lists current memberships
-from the Expense-owned `/expense/organizations/events` discovery feed. It uses
-organization event IDs, independently of the mileage feed's Expense event IDs.
-`/expense/organizations/access` supplies its access revision and selected-organization
-eligibility. Discovery never grants global admins access without membership and
-never includes invitations or other users' memberships. Switching organizations
-closes the mileage view; lost access clears it and returns to the picker.
-All organizations currently have Expense enabled. Eligibility is centralized in
-Expense for future availability rules; introducing those rules must also include
-their durable revision in the access keys to invalidate offline clients.
+The Expense picker at `/expense/` replays its organization list from
+`/expense/organizations/events` on each connection.
+Organization admins can open `/expense/{organization_id}/department/` to
+list and add departments. A POST to that URL appends `DepartmentCreated`
+with the department ID and name. Names must be nonblank and may repeat.
 
-`GET /expense/{organization_id}/access` supplies the access revision for the
-`access` query parameter on the feed. The server checks organization lifecycle and
-this user's membership before each batch of up to 64 mileage events, polling once
-per second when caught up. Relevant access changes reset and close the stream;
-clients clear mileage and fetch a new revision before replaying from zero. Resumed
-cursors without a revision also reset. Session logout handling remains enabled.
+The department page reads `/expense/{organization_id}/department/events`
+with no query parameters. Each connection replays department events for the
+selected organization. The feed checks current admin access before each batch
+and closes when access is lost.
+Global admin status alone does not grant access.
 
 Run `npm run test:expense` for the Expense discovery reducer tests.
