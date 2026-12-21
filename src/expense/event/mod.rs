@@ -1,17 +1,19 @@
 // Disintegrate's event macro uses manual swaps.
 #![allow(clippy::manual_swap)]
 
-use super::DepartmentId;
+use super::{DepartmentId, ExpenseId};
 use crate::authority::Authority;
-use crate::monkesto::expense::storage::StoredDepartmentCreated;
-use crate::monkesto::expense::storage::stored_department_created::Payload;
+use crate::monkesto::expense::storage::stored_expense_event::Department as DepartmentPayload;
+use crate::monkesto::expense::storage::{StoredExpenseEvent, stored_expense_event};
 use crate::organization::OrganizationId;
 use crate::proto::DecodeError;
 use crate::time::Timestamp;
+use crate::{authn::UserId, file::FileId};
 use disintegrate::Event;
 
 #[derive(Clone, Debug, PartialEq, Eq, Event)]
 #[stream(DepartmentEvent, [DepartmentCreated])]
+#[stream(SubmissionEvent, [ExpenseSubmitted])]
 pub enum ExpenseEvent {
     DepartmentCreated {
         #[id]
@@ -22,40 +24,139 @@ pub enum ExpenseEvent {
         timestamp: Timestamp,
         name: String,
     },
+    ExpenseSubmitted {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        expense_id: ExpenseId,
+        #[id]
+        requester_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+        submission: Submission,
+    },
 }
 
-impl From<ExpenseEvent> for StoredDepartmentCreated {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Submission {
+    pub department_id: DepartmentId,
+    pub amount_cents: i64,
+    pub payee: String,
+    pub description: String,
+    pub delivery: Delivery,
+    pub receipt_file_ids: Vec<FileId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Pickup,
+    Mail { recipient: String, address: String },
+}
+
+impl From<ExpenseEvent> for StoredExpenseEvent {
     fn from(event: ExpenseEvent) -> Self {
-        let ExpenseEvent::DepartmentCreated {
-            organization_id,
-            department_id,
-            authority,
-            timestamp,
-            name,
-        } = event;
+        use stored_expense_event::{MailingAddress, Payload, Submitted, submitted};
+        let (organization_id, authority, timestamp, payload) = match event {
+            ExpenseEvent::DepartmentCreated {
+                organization_id,
+                department_id,
+                authority,
+                timestamp,
+                name,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::DepartmentCreated(DepartmentPayload {
+                    id: department_id.to_string(),
+                    name,
+                }),
+            ),
+            ExpenseEvent::ExpenseSubmitted {
+                organization_id,
+                expense_id,
+                requester_id,
+                authority,
+                timestamp,
+                submission,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::ExpenseSubmitted(Submitted {
+                    expense_id: expense_id.to_string(),
+                    requester_id: requester_id.to_string(),
+                    department_id: submission.department_id.to_string(),
+                    amount_cents: submission.amount_cents,
+                    payee: submission.payee,
+                    description: submission.description,
+                    receipt_file_ids: submission
+                        .receipt_file_ids
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                    delivery: Some(match submission.delivery {
+                        Delivery::Pickup => submitted::Delivery::Pickup(true),
+                        Delivery::Mail { recipient, address } => {
+                            submitted::Delivery::Mail(MailingAddress { recipient, address })
+                        }
+                    }),
+                }),
+            ),
+        };
         Self {
             organization_id: organization_id.to_string(),
             authority: authority.into(),
             timestamp: timestamp.into(),
-            payload: Payload {
-                id: department_id.to_string(),
-                name,
-            },
+            payload: Some(payload),
         }
     }
 }
 
-impl TryFrom<StoredDepartmentCreated> for ExpenseEvent {
+impl TryFrom<StoredExpenseEvent> for ExpenseEvent {
     type Error = DecodeError;
 
-    fn try_from(event: StoredDepartmentCreated) -> Result<Self, Self::Error> {
-        let payload = event.payload;
-        Ok(Self::DepartmentCreated {
-            organization_id: event.organization_id.parse()?,
-            department_id: payload.id.parse()?,
-            authority: event.authority.try_into()?,
-            timestamp: event.timestamp.try_into()?,
-            name: payload.name,
+    fn try_from(event: StoredExpenseEvent) -> Result<Self, Self::Error> {
+        use stored_expense_event::{Payload, submitted};
+        let organization_id = event.organization_id.parse()?;
+        let authority = event.authority.try_into()?;
+        let timestamp = event.timestamp.try_into()?;
+        Ok(match event.payload.ok_or(DecodeError::EnumRequired)? {
+            Payload::DepartmentCreated(payload) => Self::DepartmentCreated {
+                organization_id,
+                authority,
+                timestamp,
+                department_id: payload.id.parse()?,
+                name: payload.name,
+            },
+            Payload::ExpenseSubmitted(payload) => Self::ExpenseSubmitted {
+                organization_id,
+                authority,
+                timestamp,
+                expense_id: payload.expense_id.parse()?,
+                requester_id: payload.requester_id.parse()?,
+                submission: Submission {
+                    department_id: payload.department_id.parse()?,
+                    amount_cents: payload.amount_cents,
+                    payee: payload.payee,
+                    description: payload.description,
+                    receipt_file_ids: payload
+                        .receipt_file_ids
+                        .iter()
+                        .map(|id| id.parse())
+                        .collect::<Result<_, _>>()?,
+                    delivery: match payload.delivery.ok_or(DecodeError::EnumRequired)? {
+                        submitted::Delivery::Pickup(true) => Delivery::Pickup,
+                        submitted::Delivery::Pickup(false) => {
+                            return Err(DecodeError::EnumRequired);
+                        }
+                        submitted::Delivery::Mail(mail) => Delivery::Mail {
+                            recipient: mail.recipient,
+                            address: mail.address,
+                        },
+                    },
+                },
+            },
         })
     }
 }
@@ -66,8 +167,20 @@ mod tests {
     use crate::{authn::UserId, authority::Actor};
     use prost::Message;
 
+    #[derive(prost::Message)]
+    struct LegacyDepartmentCreated {
+        #[prost(message, required, tag = "3")]
+        payload: DepartmentPayload,
+        #[prost(message, required, tag = "4")]
+        authority: crate::monkesto::authority::Authority,
+        #[prost(message, required, tag = "5")]
+        timestamp: crate::proto::time::timestamp::ProtoTimestamp,
+        #[prost(string, required, tag = "6")]
+        organization_id: String,
+    }
+
     #[test]
-    fn department_round_trip_preserves_metadata() {
+    fn replays_legacy_department_events() {
         let event = ExpenseEvent::DepartmentCreated {
             organization_id: OrganizationId::new(),
             department_id: DepartmentId::new(),
@@ -75,8 +188,52 @@ mod tests {
             timestamp: Timestamp(chrono::DateTime::UNIX_EPOCH),
             name: "Hospitality".to_owned(),
         };
-        let bytes = StoredDepartmentCreated::from(event.clone()).encode_to_vec();
-        let decoded = StoredDepartmentCreated::decode(bytes.as_slice()).unwrap();
+        let ExpenseEvent::DepartmentCreated {
+            organization_id,
+            department_id,
+            authority,
+            timestamp,
+            name,
+        } = event.clone()
+        else {
+            unreachable!()
+        };
+        let bytes = LegacyDepartmentCreated {
+            organization_id: organization_id.to_string(),
+            authority: authority.into(),
+            timestamp: timestamp.into(),
+            payload: DepartmentPayload {
+                id: department_id.to_string(),
+                name,
+            },
+        }
+        .encode_to_vec();
+        let decoded = StoredExpenseEvent::decode(bytes.as_slice()).unwrap();
+        assert_eq!(ExpenseEvent::try_from(decoded).unwrap(), event);
+    }
+
+    #[test]
+    fn expense_round_trip_preserves_owner_actor_and_delivery() {
+        let event = ExpenseEvent::ExpenseSubmitted {
+            organization_id: OrganizationId::new(),
+            expense_id: ExpenseId::new(),
+            requester_id: UserId::new(),
+            authority: Authority::Direct(Actor::User(UserId::new())),
+            timestamp: Timestamp(chrono::DateTime::UNIX_EPOCH),
+            submission: Submission {
+                department_id: DepartmentId::new(),
+                amount_cents: 8427,
+                payee: "Jordan Lee".into(),
+                description: "Fellowship lunch supplies".into(),
+                delivery: Delivery::Mail {
+                    recipient: "Jordan Lee".into(),
+                    address: "123 Example Lane".into(),
+                },
+                receipt_file_ids: vec![FileId::new(), FileId::new()],
+            },
+        };
+        let bytes = StoredExpenseEvent::from(event.clone()).encode_to_vec();
+        let decoded = StoredExpenseEvent::decode(bytes.as_slice()).unwrap();
         assert_eq!(ExpenseEvent::try_from(decoded).unwrap(), event);
     }
 }

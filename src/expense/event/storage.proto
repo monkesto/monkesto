@@ -5,19 +5,39 @@ package monkesto.expense.storage;
 import "monkesto/authority/authority.proto";
 import "time/timestamp.proto";
 
-message StoredDepartmentCreated {
-  message Payload {
+// Field numbers match existing DepartmentCreated records.
+message StoredExpenseEvent {
+  required string organization_id = 6;
+  required .monkesto.authority.Authority authority = 4;
+  required .proto.time.timestamp.ProtoTimestamp timestamp = 5;
+  reserved 1, 2;
+  reserved "owner_id", "command_id";
+  oneof payload {
+    Department department_created = 3;
+    Submitted expense_submitted = 7;
+  }
+
+  message Department {
     required string id = 1;
     required string name = 2;
   }
 
-  reserved 2;
-  reserved "command_id";
+  message Submitted {
+    required string expense_id = 1;
+    required string requester_id = 2;
+    required string department_id = 3;
+    required int64 amount_cents = 4;
+    required string payee = 5;
+    required string description = 6;
+    repeated string receipt_file_ids = 7;
+    oneof delivery {
+      bool pickup = 8;
+      MailingAddress mail = 9;
+    }
+  }
 
-  required string organization_id = 6;
-  reserved 1;
-  reserved "owner_id";
-  required Payload payload = 3;
-  required .monkesto.authority.Authority authority = 4;
-  required .proto.time.timestamp.ProtoTimestamp timestamp = 5;
+  message MailingAddress {
+    required string recipient = 1;
+    required string address = 2;
+  }
 }

@@ -3,6 +3,7 @@ mod discovery;
 pub mod event;
 mod feed;
 pub mod store;
+mod submission;
 mod view;
 
 use crate::{
@@ -14,10 +15,12 @@ use axum::{Router, routing::get};
 use tokio_util::sync::CancellationToken;
 
 id!(DepartmentId, Ident::new16());
+id!(ExpenseId, Ident::new16());
 
 pub(crate) fn router(shutdown: CancellationToken, site_root: &str) -> Router<AppState> {
     feed::router(shutdown.clone())
-        .merge(discovery::router(shutdown))
+        .merge(discovery::router(shutdown.clone()))
+        .merge(submission::router(shutdown))
         .route(
             "/expense/{organization_id}/department/",
             get(view::department).post(commands::create_department_post),

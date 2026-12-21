@@ -178,6 +178,14 @@ and show sign-in without reconnecting. Other login sessions are unaffected.
 
 The Expense picker at `/expense/` replays its organization list from
 `/expense/organizations/events` on each connection.
+Share `/expense/{organization_id}/` for check requests. Signed-in users can
+submit without organization membership. The form posts one expense with
+optional PDF, JPEG, or PNG receipts in a single multipart request. The File
+service limits each receipt to 10 MiB and the request is limited to 50 MiB.
+Expense records `ExpenseSubmitted` after storing the receipts. My Requests
+replays a single organization- and requester-filtered event stream at
+`/expense/{organization_id}/events`.
+
 Organization admins can open `/expense/{organization_id}/department/` to
 list and add departments. A POST to that URL appends `DepartmentCreated`
 with the department ID and name. Names must be nonblank and may repeat.

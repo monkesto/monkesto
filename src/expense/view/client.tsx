@@ -1,6 +1,7 @@
 import { createRoot } from "@remix-run/component";
 import { ExpenseApp } from "./app";
 import { DepartmentPage } from "./page";
+import { SubmissionPage } from "./submission";
 
 const expenseScope = new URL("/expense/", location.origin).href;
 void navigator.serviceWorker?.getRegistration(expenseScope).then((registration) => {
@@ -15,5 +16,8 @@ const departmentRoute = /^\/expense\/([^/]+)\/department\/$/.exec(location.pathn
 if (departmentRoute) {
   root.render(<DepartmentPage organizationId={decodeURIComponent(departmentRoute[1])} />);
 } else {
-  root.render(<ExpenseApp />);
+  const expenseRoute = /^\/expense\/([^/]+)\/$/.exec(location.pathname);
+  root.render(expenseRoute
+    ? <SubmissionPage organizationId={decodeURIComponent(expenseRoute[1])} />
+    : <ExpenseApp />);
 }

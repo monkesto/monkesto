@@ -10,7 +10,6 @@ use tower_http::services::ServeFile;
 pub(super) fn router<S: Clone + Send + Sync + 'static>(site_root: &str) -> Router<S> {
     Router::new()
         .route("/expense/", get(bootstrap))
-        .route("/expense/{organization_id}/", get(bootstrap))
         .route_service(
             "/expense/client.js",
             ServeFile::new(Path::new(site_root).join("expense/client.js")),
@@ -18,7 +17,7 @@ pub(super) fn router<S: Clone + Send + Sync + 'static>(site_root: &str) -> Route
         .route_layer(map_response(crate::require_revalidation))
 }
 
-async fn bootstrap() -> Html<&'static str> {
+pub(super) async fn bootstrap() -> Html<&'static str> {
     Html(include_str!("bootstrap.html"))
 }
 
