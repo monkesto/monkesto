@@ -77,6 +77,16 @@ pub(super) enum WithdrawExpenseError {
     Store(#[from] StoreError),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum DepartmentApproverError {
+    #[error("department not found")]
+    NotFound,
+    #[error("department changed")]
+    Conflict,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
 impl OrganizationExpenseStore {
     pub(super) async fn create_department(
         &self,
@@ -219,17 +229,91 @@ impl OrganizationExpenseStore {
         }
     }
 
+    pub(super) async fn set_approver(
+        &self,
+        department_id: DepartmentId,
+        user_id: UserId,
+        actor: UserId,
+        assigned: bool,
+        timestamp: Timestamp,
+    ) -> Result<(), DepartmentApproverError> {
+        let organization_id = self.organization_id;
+        let query = query!(DepartmentEvent; organization_id == organization_id, department_id == department_id);
+        let mut events = self.store.stream(&query);
+        let mut version = 0;
+        let mut exists = false;
+        let mut current = false;
+        while let Some(item) = events.try_next().await? {
+            if let StreamItem::Event(event) = item {
+                version = event.id();
+                match event.into_inner() {
+                    DepartmentEvent::DepartmentCreated { .. } => exists = true,
+                    DepartmentEvent::DepartmentApproverAssigned {
+                        user_id: assigned_user,
+                        ..
+                    } if assigned_user == user_id => current = true,
+                    DepartmentEvent::DepartmentApproverRemoved {
+                        user_id: removed_user,
+                        ..
+                    } if removed_user == user_id => current = false,
+                    _ => {}
+                }
+            }
+        }
+        drop(events);
+        if !exists {
+            return Err(DepartmentApproverError::NotFound);
+        }
+        if current == assigned {
+            return Ok(());
+        }
+        let authority = Authority::Direct(Actor::User(actor));
+        let event = if assigned {
+            ExpenseEvent::DepartmentApproverAssigned {
+                organization_id,
+                department_id,
+                user_id,
+                authority,
+                timestamp,
+            }
+        } else {
+            ExpenseEvent::DepartmentApproverRemoved {
+                organization_id,
+                department_id,
+                user_id,
+                authority,
+                timestamp,
+            }
+        };
+        self.store
+            .append(vec![event], query, version)
+            .await
+            .map_err(|error| match error {
+                StoreError::Concurrency => DepartmentApproverError::Conflict,
+                StoreError::Database(ref error)
+                    if error
+                        .as_database_error()
+                        .is_some_and(|error| error.code().as_deref() == Some("40001")) =>
+                {
+                    DepartmentApproverError::Conflict
+                }
+                error => DepartmentApproverError::Store(error),
+            })?;
+        Ok(())
+    }
+
     pub(super) async fn departments(&self) -> Result<Vec<(DepartmentId, String)>, StoreError> {
         let mut departments = Vec::new();
         let events = self.department_events(0);
         futures_util::pin_mut!(events);
         while let Some(item) = events.try_next().await? {
-            if let StreamItem::Event(event) = item {
-                let DepartmentEvent::DepartmentCreated {
+            if let StreamItem::Event(event) = item
+                && let DepartmentEvent::DepartmentCreated {
                     department_id,
                     name,
                     ..
-                } = event.into_inner();
+                } = event.into_inner()
+            {
                 departments.push((department_id, name));
             }
         }

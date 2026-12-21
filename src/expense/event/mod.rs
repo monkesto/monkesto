@@ -12,7 +12,7 @@ use crate::{authn::UserId, file::FileId};
 use disintegrate::Event;
 
 #[derive(Clone, Debug, PartialEq, Eq, Event)]
-#[stream(DepartmentEvent, [DepartmentCreated])]
+#[stream(DepartmentEvent, [DepartmentCreated, DepartmentApproverAssigned, DepartmentApproverRemoved])]
 #[stream(ExpenseLifecycleEvent, [ExpenseSubmitted, ExpenseWithdrawn])]
 pub enum ExpenseEvent {
     DepartmentCreated {
@@ -23,6 +23,24 @@ pub enum ExpenseEvent {
         authority: Authority,
         timestamp: Timestamp,
         name: String,
+    },
+    DepartmentApproverAssigned {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        department_id: DepartmentId,
+        user_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+    DepartmentApproverRemoved {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        department_id: DepartmentId,
+        user_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
     },
     ExpenseSubmitted {
         #[id]
@@ -65,7 +83,9 @@ pub enum Delivery {
 
 impl From<ExpenseEvent> for StoredExpenseEvent {
     fn from(event: ExpenseEvent) -> Self {
-        use stored_expense_event::{MailingAddress, Payload, Submitted, Withdrawn, submitted};
+        use stored_expense_event::{
+            Approver, MailingAddress, Payload, Submitted, Withdrawn, submitted,
+        };
         let (organization_id, authority, timestamp, payload) = match event {
             ExpenseEvent::DepartmentCreated {
                 organization_id,
@@ -80,6 +100,36 @@ impl From<ExpenseEvent> for StoredExpenseEvent {
                 Payload::DepartmentCreated(DepartmentPayload {
                     id: department_id.to_string(),
                     name,
+                }),
+            ),
+            ExpenseEvent::DepartmentApproverAssigned {
+                organization_id,
+                department_id,
+                user_id,
+                authority,
+                timestamp,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::DepartmentApproverAssigned(Approver {
+                    department_id: department_id.to_string(),
+                    user_id: user_id.to_string(),
+                }),
+            ),
+            ExpenseEvent::DepartmentApproverRemoved {
+                organization_id,
+                department_id,
+                user_id,
+                authority,
+                timestamp,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::DepartmentApproverRemoved(Approver {
+                    department_id: department_id.to_string(),
+                    user_id: user_id.to_string(),
                 }),
             ),
             ExpenseEvent::ExpenseSubmitted {
@@ -153,6 +203,20 @@ impl TryFrom<StoredExpenseEvent> for ExpenseEvent {
                 timestamp,
                 department_id: payload.id.parse()?,
                 name: payload.name,
+            },
+            Payload::DepartmentApproverAssigned(payload) => Self::DepartmentApproverAssigned {
+                organization_id,
+                authority,
+                timestamp,
+                department_id: payload.department_id.parse()?,
+                user_id: payload.user_id.parse()?,
+            },
+            Payload::DepartmentApproverRemoved(payload) => Self::DepartmentApproverRemoved {
+                organization_id,
+                authority,
+                timestamp,
+                department_id: payload.department_id.parse()?,
+                user_id: payload.user_id.parse()?,
             },
             Payload::ExpenseSubmitted(payload) => Self::ExpenseSubmitted {
                 organization_id,

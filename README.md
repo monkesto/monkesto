@@ -195,6 +195,10 @@ The department page reads `/expense/{organization_id}/department/events`
 with no query parameters. Each connection replays department events for the
 selected organization. The feed checks current admin access before each batch
 and closes when access is lost.
+Organization admins can assign current members as department approvers and
+remove assignments. Membership changes do not remove assignments. The
+department page shows when an assigned approver is no longer a member.
+
 Global admin status alone does not grant access.
 
 Run `npm run test:expense` for the Expense discovery reducer tests.

@@ -2,9 +2,17 @@ import { fromJsonString } from "@bufbuild/protobuf";
 import { on, type Handle } from "@remix-run/component";
 import { DepartmentCreatedSchema, type DepartmentCreated } from "../../../target/proto/monkesto/expense/expense_pb";
 
+type RosterEntry = { userId: string; email: string | null; currentMember: boolean };
+type ApproverChange = { departmentId: string; userId: string };
+
 export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
   const organizationId = handle.props.organizationId;
   const departments = new Map<string, DepartmentCreated>();
+  const assignments = new Map<string, Set<string>>();
+  const updating = new Set<string>();
+  const assignmentErrors = new Map<string, string>();
+  const departmentPath = `/expense/${encodeURIComponent(organizationId)}/department/`;
+  let roster: Map<string, RosterEntry> | undefined;
   let feed: EventSource | undefined;
   let connection = 0;
   let availability: "connecting" | "open" | "unavailable" = "connecting";
@@ -12,8 +20,15 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
   let createStatus = "";
   let creating = false;
 
-  function showUnavailableFeed() {
+  function clearDepartments() {
     departments.clear();
+    assignments.clear();
+    assignmentErrors.clear();
+    roster = undefined;
+  }
+
+  function showUnavailableFeed() {
+    clearDepartments();
     feedStatus = "Department feed unavailable.";
     availability = "unavailable";
     handle.update();
@@ -22,16 +37,16 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
   function connect() {
     const current = ++connection;
     feed?.close();
-    departments.clear();
+    clearDepartments();
     availability = "connecting";
     feedStatus = "Loading departments…";
     handle.update();
 
-    const source = new EventSource(`/expense/${encodeURIComponent(organizationId)}/department/events`);
+    const source = new EventSource(`${departmentPath}events`);
     feed = source;
     source.addEventListener("open", () => {
       if (current !== connection) return;
-      departments.clear();
+      clearDepartments();
       availability = "open"; feedStatus = ""; handle.update();
     });
     source.addEventListener("DepartmentCreated", raw => {
@@ -40,6 +55,31 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
         const department = fromJsonString(DepartmentCreatedSchema, (raw as MessageEvent<string>).data, { ignoreUnknownFields: true });
         departments.set(department.id, department); feedStatus = "";
       } catch { feedStatus = "Could not read a department update."; }
+      handle.update();
+    });
+    for (const kind of ["DepartmentApproverAssigned", "DepartmentApproverRemoved"]) {
+      source.addEventListener(kind, raw => {
+        if (current !== connection) return;
+        try {
+          const { departmentId, userId }: ApproverChange = JSON.parse((raw as MessageEvent<string>).data);
+          if (kind === "DepartmentApproverAssigned") {
+            const approvers = assignments.get(departmentId) ?? new Set<string>();
+            approvers.add(userId);
+            assignments.set(departmentId, approvers);
+          } else {
+            assignments.get(departmentId)?.delete(userId);
+          }
+          assignmentErrors.delete(departmentId);
+        } catch { feedStatus = "Could not read an approver update."; }
+        handle.update();
+      });
+    }
+    source.addEventListener("DepartmentRoster", raw => {
+      if (current !== connection) return;
+      try {
+        const entries: RosterEntry[] = JSON.parse((raw as MessageEvent<string>).data);
+        roster = new Map(entries.map(entry => [entry.userId, entry]));
+      } catch { feedStatus = "Could not read the organization roster."; }
       handle.update();
     });
     source.addEventListener("reset", () => {
@@ -55,14 +95,14 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
     });
     source.addEventListener("session-ended", () => {
       if (current !== connection) return;
-      source.close(); connection++; departments.clear(); createStatus = "";
+      source.close(); connection++; clearDepartments(); createStatus = "";
       availability = "unavailable"; feedStatus = "Your session ended. Sign in to continue."; handle.update();
     });
     source.addEventListener("error", () => {
       if (current !== connection) return;
       if (source.readyState === EventSource.CLOSED) showUnavailableFeed();
       else {
-        departments.clear();
+        clearDepartments();
         availability = "connecting";
         feedStatus = "Reconnecting to the department feed…";
         handle.update();
@@ -114,6 +154,88 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
     }
   });
 
+  async function setApprover(departmentId: string, userId: string, assigned: boolean) {
+    if (!userId || updating.has(departmentId)) return false;
+    const current = connection;
+    updating.add(departmentId);
+    assignmentErrors.delete(departmentId);
+    handle.update();
+    try {
+      const response = await fetch(`${departmentPath}${encodeURIComponent(departmentId)}/approver`, {
+        method: "POST",
+        body: new URLSearchParams({ user_id: userId, assigned: String(assigned) }),
+        signal: handle.signal,
+      });
+      if (current !== connection) return false;
+      if (response.ok) return true;
+      if (response.status === 401 || response.status === 403) {
+        feed?.close();
+        showUnavailableFeed();
+      } else {
+        assignmentErrors.set(departmentId, await response.text() || "Could not update the approver.");
+      }
+    } catch {
+      if (current === connection) assignmentErrors.set(departmentId, "Could not confirm the approver change.");
+    } finally {
+      updating.delete(departmentId);
+      if (!handle.signal.aborted) handle.update();
+    }
+    return false;
+  }
+
+  const assignApprover = (departmentId: string) => on<HTMLFormElement, "submit">("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const id = new FormData(form).get("user_id");
+    if (typeof id === "string" && await setApprover(departmentId, id, true)) form.reset();
+  });
+
+  const removeApprover = (departmentId: string, userId: string) => on<HTMLButtonElement, "click">("click", () => {
+    void setApprover(departmentId, userId, false);
+  });
+
+  function approversFor(department: DepartmentCreated) {
+    const ids = assignments.get(department.id) ?? new Set<string>();
+    const available = [...(roster?.values() ?? [])]
+      .filter(member => member.currentMember && member.email && !ids.has(member.userId))
+      .sort((a, b) => (a.email ?? "").localeCompare(b.email ?? ""));
+    const busy = updating.has(department.id);
+    return <li key={department.id} className="space-y-3 py-4">
+      <h3 className="font-semibold">{department.name}</h3>
+      {ids.size > 0 ? (
+        <ul aria-label="Assigned approvers" className="space-y-2">
+          {[...ids].map(id => {
+            const member = roster?.get(id);
+            return <li key={id} className="flex flex-wrap items-baseline justify-between gap-x-3">
+              <span>{member?.email ?? id}
+                {roster && !member?.currentMember && (
+                  <span className="block text-sm text-gray-600 dark:text-gray-300">Active assignment · Not currently an organization member</span>
+                )}
+              </span>
+              <button type="button" className="text-sm underline disabled:opacity-50" disabled={busy} mix={removeApprover(department.id, id)} aria-label={`Remove approver ${member?.email ?? id}`}>Remove</button>
+            </li>;
+          })}
+        </ul>
+      ) : roster && <p className="text-sm">No approvers assigned.</p>}
+      {available.length > 0 ? (
+        <form className="flex flex-wrap items-end gap-3" mix={assignApprover(department.id)}>
+          <label className="block grow text-sm">Organization member
+            <select name="user_id" className="block w-full rounded-md border border-gray-400 px-3 py-2 dark:bg-gray-900" required disabled={busy}>
+              <option value="">Choose a member</option>
+              {available.map(member => <option key={member.userId} value={member.userId}>{member.email}</option>)}
+            </select>
+          </label>
+          <button type="submit" className="rounded-md border border-gray-400 px-3 py-2 text-sm disabled:opacity-50" disabled={busy}>Assign approver</button>
+        </form>
+      ) : roster && (
+        <p className="text-sm text-gray-600 dark:text-gray-300">
+          No other current members to assign. <a className="underline" href={`/organization/${encodeURIComponent(organizationId)}`}>Manage organization members</a>
+        </p>
+      )}
+      {assignmentErrors.has(department.id) && <p role="status">{assignmentErrors.get(department.id)}</p>}
+    </li>;
+  }
+
   return () => (
     <main className="mx-auto max-w-2xl space-y-6 px-4 py-8">
       <header className="space-y-2">
@@ -122,7 +244,7 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
       </header>
 
       <form
-        action={`/expense/${encodeURIComponent(organizationId)}/department/`}
+        action={departmentPath}
         method="post"
         className="space-y-3"
         hidden={availability !== "open"}
@@ -157,9 +279,7 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
         {availability === "open" && departments.size === 0 && <p>No departments yet.</p>}
         {departments.size > 0 && (
           <ul className="divide-y divide-gray-200 dark:divide-gray-700">
-            {[...departments.values()].map(department => (
-              <li key={department.id} className="py-2">{department.name}</li>
-            ))}
+            {[...departments.values()].map(approversFor)}
           </ul>
         )}
       </section>

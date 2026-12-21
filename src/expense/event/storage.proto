@@ -16,11 +16,18 @@ message StoredExpenseEvent {
     Department department_created = 3;
     Submitted expense_submitted = 7;
     Withdrawn expense_withdrawn = 8;
+    Approver department_approver_assigned = 9;
+    Approver department_approver_removed = 10;
   }
 
   message Department {
     required string id = 1;
     required string name = 2;
+  }
+
+  message Approver {
+    required string department_id = 1;
+    required string user_id = 2;
   }
 
   message Submitted {

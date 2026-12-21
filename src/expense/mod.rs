@@ -11,7 +11,10 @@ use crate::{
     id::Ident,
     organization::{MembershipRole, OrganizationId},
 };
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    routing::{get, post},
+};
 use tokio_util::sync::CancellationToken;
 
 id!(DepartmentId, Ident::new16());
@@ -24,6 +27,10 @@ pub(crate) fn router(shutdown: CancellationToken, site_root: &str) -> Router<App
         .route(
             "/expense/{organization_id}/department/",
             get(view::department).post(commands::create_department_post),
+        )
+        .route(
+            "/expense/{organization_id}/department/{department_id}/approver",
+            post(commands::set_department_approver),
         )
         .merge(view::router(site_root))
 }
@@ -60,4 +67,8 @@ fn eligible_membership(
     role: Option<crate::organization::MembershipRole>,
 ) -> Option<crate::organization::MembershipRole> {
     role
+}
+
+fn current_member(role: Option<MembershipRole>) -> bool {
+    matches!(role, Some(MembershipRole::Admin | MembershipRole::Member))
 }

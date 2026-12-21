@@ -175,6 +175,50 @@ impl OrganizationService {
         Ok((current_membership(&states.into_state()), revision))
     }
 
+    /// Current roles for an organization's roster, read from committed events.
+    pub(crate) async fn member_roles(
+        &self,
+        organization_id: OrganizationId,
+    ) -> Result<std::collections::HashMap<UserId, super::MembershipRole>, OrganizationError> {
+        use disintegrate::{EventStore, StreamItem, query};
+        use futures_util::TryStreamExt;
+        let query: disintegrate::StreamQuery<PgEventId, OrganizationEvent> =
+            query!(super::event::OrgEvent; organization_id == organization_id)
+                .cast::<OrganizationEvent>()
+                .union(
+                    &query!(MemberEvent; organization_id == organization_id)
+                        .cast::<OrganizationEvent>(),
+                );
+        let mut events = self.event_store.event_store.stream(&query);
+        let mut active = false;
+        let mut roles = std::collections::HashMap::new();
+        while let Some(item) = events
+            .try_next()
+            .await
+            .map_err(|error| OrganizationError::DisintegrateEvent(Box::new(error)))?
+        {
+            if let StreamItem::Event(event) = item {
+                match event.into_inner() {
+                    OrganizationEvent::Created { .. } => active = true,
+                    OrganizationEvent::Deleted { .. } => {
+                        active = false;
+                        roles.clear();
+                    }
+                    OrganizationEvent::MemberAdded {
+                        member_id, role, ..
+                    } if active => {
+                        roles.insert(member_id, role);
+                    }
+                    OrganizationEvent::MemberRemoved { member_id, .. } => {
+                        roles.remove(&member_id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(roles)
+    }
+
     /// Lifecycle history and only this user's membership history for application discovery.
     pub(crate) async fn membership_history(
         &self,
