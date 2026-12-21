@@ -1,6 +1,7 @@
 use super::{
     DepartmentId, ExpenseId,
-    event::{Delivery, Submission, SubmissionEvent},
+    event::{Delivery, ExpenseLifecycleEvent, Submission},
+    store::WithdrawExpenseError,
 };
 use crate::{
     AppState,
@@ -18,7 +19,7 @@ use axum::{
         IntoResponse, Redirect, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::get,
+    routing::{get, post},
 };
 use disintegrate::StreamItem;
 use futures_util::{StreamExt, TryStreamExt};
@@ -40,6 +41,10 @@ pub(super) fn router(shutdown: CancellationToken) -> Router<AppState> {
         )
         .route("/expense/{organization_id}/form", get(form_context))
         .route("/expense/{organization_id}/events", get(events))
+        .route(
+            "/expense/{organization_id}/{expense_id}/withdraw",
+            post(withdraw),
+        )
         .layer(Extension(shutdown))
 }
 
@@ -341,6 +346,31 @@ async fn submit(
     Ok(StatusCode::CREATED)
 }
 
+async fn withdraw(
+    State(state): State<AppState>,
+    Path((raw_org, raw_expense)): Path<(String, String)>,
+    session: AuthSession,
+) -> Result<StatusCode, StatusCode> {
+    let user = session.user.ok_or(StatusCode::UNAUTHORIZED)?;
+    let id = organization_id(&raw_org)?;
+    let expense_id = raw_expense.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+    organization(&state, id).await?;
+    state
+        .expense_store
+        .organization(id)
+        .withdraw(expense_id, user.id, DefaultTimeProvider.get_time())
+        .await
+        .map_err(|error| match error {
+            WithdrawExpenseError::NotFound => StatusCode::NOT_FOUND,
+            WithdrawExpenseError::Conflict => StatusCode::CONFLICT,
+            WithdrawExpenseError::Store(error) => {
+                crate::tracing::error!(%error, %expense_id, "failed to withdraw expense");
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RequestSummary {
@@ -376,7 +406,7 @@ async fn events(
         let mut replaying = true;
         let mut departments: HashMap<DepartmentId, String> = store.departments().await?.into_iter().collect();
         'poll: loop {
-            let events = store.submissions(user.id, cursor);
+            let events = store.requester_events(user.id, cursor);
             futures_util::pin_mut!(events);
             let mut batch_size = 0;
             while let Some(item) = events.try_next().await? {
@@ -391,21 +421,27 @@ async fn events(
                     StreamItem::End(head) => cursor = head,
                     StreamItem::Event(event) => {
                         cursor = event.id();
-                        let SubmissionEvent::ExpenseSubmitted { expense_id, timestamp, submission, .. } = event.into_inner();
-                        if !departments.contains_key(&submission.department_id) {
-                            departments = store.departments().await?.into_iter().collect();
+                        match event.into_inner() {
+                            ExpenseLifecycleEvent::ExpenseWithdrawn { expense_id, .. } => {
+                                yield Event::default().event("ExpenseWithdrawn").json_data(serde_json::json!({ "id": expense_id.to_string() }))?;
+                            }
+                            ExpenseLifecycleEvent::ExpenseSubmitted { expense_id, timestamp, submission, .. } => {
+                                if !departments.contains_key(&submission.department_id) {
+                                    departments = store.departments().await?.into_iter().collect();
+                                }
+                                let summary = RequestSummary {
+                                    id: expense_id.to_string(),
+                                    timestamp: timestamp.to_rfc3339(),
+                                    department_id: submission.department_id.to_string(),
+                                    department_name: departments.get(&submission.department_id).cloned().unwrap_or_else(|| "Department unavailable".into()),
+                                    amount: format!("{:.2}", Decimal::new(submission.amount_cents, 2)),
+                                    payee: submission.payee,
+                                    description: submission.description,
+                                    delivery: match submission.delivery { Delivery::Pickup => "Pickup", Delivery::Mail { .. } => "Mail" },
+                                };
+                                yield Event::default().event("ExpenseSubmitted").json_data(summary)?;
+                            }
                         }
-                        let summary = RequestSummary {
-                            id: expense_id.to_string(),
-                            timestamp: timestamp.to_rfc3339(),
-                            department_id: submission.department_id.to_string(),
-                            department_name: departments.get(&submission.department_id).cloned().unwrap_or_else(|| "Department unavailable".into()),
-                            amount: format!("{:.2}", Decimal::new(submission.amount_cents, 2)),
-                            payee: submission.payee,
-                            description: submission.description,
-                            delivery: match submission.delivery { Delivery::Pickup => "Pickup", Delivery::Mail { .. } => "Mail" },
-                        };
-                        yield Event::default().event("ExpenseSubmitted").json_data(summary)?;
                         batch_size += 1;
                         if batch_size == 64 { break; }
                     }

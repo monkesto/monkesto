@@ -13,7 +13,7 @@ use disintegrate::Event;
 
 #[derive(Clone, Debug, PartialEq, Eq, Event)]
 #[stream(DepartmentEvent, [DepartmentCreated])]
-#[stream(SubmissionEvent, [ExpenseSubmitted])]
+#[stream(ExpenseLifecycleEvent, [ExpenseSubmitted, ExpenseWithdrawn])]
 pub enum ExpenseEvent {
     DepartmentCreated {
         #[id]
@@ -35,6 +35,16 @@ pub enum ExpenseEvent {
         timestamp: Timestamp,
         submission: Submission,
     },
+    ExpenseWithdrawn {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        expense_id: ExpenseId,
+        #[id]
+        requester_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +65,7 @@ pub enum Delivery {
 
 impl From<ExpenseEvent> for StoredExpenseEvent {
     fn from(event: ExpenseEvent) -> Self {
-        use stored_expense_event::{MailingAddress, Payload, Submitted, submitted};
+        use stored_expense_event::{MailingAddress, Payload, Submitted, Withdrawn, submitted};
         let (organization_id, authority, timestamp, payload) = match event {
             ExpenseEvent::DepartmentCreated {
                 organization_id,
@@ -101,6 +111,21 @@ impl From<ExpenseEvent> for StoredExpenseEvent {
                             submitted::Delivery::Mail(MailingAddress { recipient, address })
                         }
                     }),
+                }),
+            ),
+            ExpenseEvent::ExpenseWithdrawn {
+                organization_id,
+                expense_id,
+                requester_id,
+                authority,
+                timestamp,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::ExpenseWithdrawn(Withdrawn {
+                    expense_id: expense_id.to_string(),
+                    requester_id: requester_id.to_string(),
                 }),
             ),
         };
@@ -156,6 +181,13 @@ impl TryFrom<StoredExpenseEvent> for ExpenseEvent {
                         },
                     },
                 },
+            },
+            Payload::ExpenseWithdrawn(payload) => Self::ExpenseWithdrawn {
+                organization_id,
+                authority,
+                timestamp,
+                expense_id: payload.expense_id.parse()?,
+                requester_id: payload.requester_id.parse()?,
             },
         })
     }

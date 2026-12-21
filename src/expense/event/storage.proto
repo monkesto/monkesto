@@ -15,6 +15,7 @@ message StoredExpenseEvent {
   oneof payload {
     Department department_created = 3;
     Submitted expense_submitted = 7;
+    Withdrawn expense_withdrawn = 8;
   }
 
   message Department {
@@ -34,6 +35,11 @@ message StoredExpenseEvent {
       bool pickup = 8;
       MailingAddress mail = 9;
     }
+  }
+
+  message Withdrawn {
+    required string expense_id = 1;
+    required string requester_id = 2;
   }
 
   message MailingAddress {

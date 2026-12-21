@@ -1,6 +1,6 @@
 use super::{
     DepartmentId, ExpenseId,
-    event::{DepartmentEvent, ExpenseEvent, Submission, SubmissionEvent},
+    event::{DepartmentEvent, ExpenseEvent, ExpenseLifecycleEvent, Submission},
 };
 use crate::authn::UserId;
 use crate::authority::{Actor, Authority};
@@ -67,6 +67,16 @@ pub(super) enum CreateDepartmentError {
     Store(#[source] StoreError),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum WithdrawExpenseError {
+    #[error("expense not found")]
+    NotFound,
+    #[error("expense changed while withdrawing")]
+    Conflict,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
 impl OrganizationExpenseStore {
     pub(super) async fn create_department(
         &self,
@@ -116,8 +126,7 @@ impl OrganizationExpenseStore {
         timestamp: Timestamp,
     ) -> Result<(), StoreError> {
         let organization_id = self.organization_id;
-        let query =
-            query!(SubmissionEvent; organization_id == organization_id, expense_id == expense_id);
+        let query = query!(ExpenseLifecycleEvent; organization_id == organization_id, expense_id == expense_id);
         self.store
             .append(
                 vec![ExpenseEvent::ExpenseSubmitted {
@@ -135,13 +144,73 @@ impl OrganizationExpenseStore {
         Ok(())
     }
 
-    pub(super) fn submissions(
+    pub(super) async fn withdraw(
+        &self,
+        expense_id: ExpenseId,
+        user_id: UserId,
+        timestamp: Timestamp,
+    ) -> Result<(), WithdrawExpenseError> {
+        let organization_id = self.organization_id;
+        let query = query!(ExpenseLifecycleEvent; organization_id == organization_id, expense_id == expense_id);
+        let mut events = self.store.stream(&query);
+        let mut version = None;
+        while let Some(item) = events.try_next().await? {
+            if let StreamItem::Event(event) = item {
+                let id = event.id();
+                match event.into_inner() {
+                    ExpenseLifecycleEvent::ExpenseSubmitted { requester_id, .. } => {
+                        if requester_id != user_id {
+                            return Err(WithdrawExpenseError::NotFound);
+                        }
+                        version = Some(id);
+                    }
+                    ExpenseLifecycleEvent::ExpenseWithdrawn { requester_id, .. } => {
+                        return if requester_id == user_id && version.is_some() {
+                            Ok(())
+                        } else {
+                            Err(WithdrawExpenseError::NotFound)
+                        };
+                    }
+                }
+            }
+        }
+        drop(events);
+        let version = version.ok_or(WithdrawExpenseError::NotFound)?;
+        self.store
+            .append(
+                vec![ExpenseEvent::ExpenseWithdrawn {
+                    organization_id,
+                    expense_id,
+                    requester_id: user_id,
+                    authority: Authority::Direct(Actor::User(user_id)),
+                    timestamp,
+                }],
+                query,
+                version,
+            )
+            .await
+            .map_err(|error| match error {
+                StoreError::Concurrency => WithdrawExpenseError::Conflict,
+                StoreError::Database(ref error)
+                    if error
+                        .as_database_error()
+                        .is_some_and(|error| error.code().as_deref() == Some("40001")) =>
+                {
+                    WithdrawExpenseError::Conflict
+                }
+                error => WithdrawExpenseError::Store(error),
+            })?;
+        Ok(())
+    }
+
+    pub(super) fn requester_events(
         &self,
         requester_id: UserId,
         after: PgEventId,
-    ) -> impl Stream<Item = Result<StreamItem<PgEventId, SubmissionEvent>, StoreError>> + '_ {
+    ) -> impl Stream<Item = Result<StreamItem<PgEventId, ExpenseLifecycleEvent>, StoreError>> + '_
+    {
         let organization_id = self.organization_id;
-        let query = query!(SubmissionEvent; organization_id == organization_id, requester_id == requester_id).change_origin(after);
+        let query = query!(ExpenseLifecycleEvent; organization_id == organization_id, requester_id == requester_id).change_origin(after);
         async_stream::try_stream! {
             let mut events = self.store.stream(&query);
             while let Some(event) = events.try_next().await? {
@@ -189,6 +258,74 @@ fn department_query(organization_id: OrganizationId) -> StreamQuery<PgEventId, D
 mod tests {
     use super::*;
     use disintegrate::PersistedEvent;
+
+    #[sqlx::test(migrations = false)]
+    #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]
+    async fn withdrawal_requires_ownership_and_appends_once(
+        database: PgPool,
+    ) -> Result<(), axum::BoxError> {
+        use crate::expense::event::Delivery;
+
+        let store = open(&database).await?;
+        let organization = store.organization(OrganizationId::new());
+        let other_organization = store.organization(OrganizationId::new());
+        let owner = UserId::new();
+        let other = UserId::new();
+        let expense = ExpenseId::new();
+        let time = Timestamp(chrono::DateTime::UNIX_EPOCH);
+        organization
+            .submit(
+                expense,
+                owner,
+                Submission {
+                    department_id: DepartmentId::new(),
+                    amount_cents: 1234,
+                    payee: "Jordan Lee".into(),
+                    description: "Supplies".into(),
+                    delivery: Delivery::Pickup,
+                    receipt_file_ids: Vec::new(),
+                },
+                time,
+            )
+            .await?;
+
+        assert!(matches!(
+            organization.withdraw(expense, other, time).await,
+            Err(WithdrawExpenseError::NotFound)
+        ));
+        assert!(matches!(
+            other_organization.withdraw(expense, owner, time).await,
+            Err(WithdrawExpenseError::NotFound)
+        ));
+
+        let (first, second) = tokio::join!(
+            organization.withdraw(expense, owner, time),
+            organization.withdraw(expense, owner, time),
+        );
+        assert!(first.is_ok() || second.is_ok());
+        for result in [first, second] {
+            match result {
+                Ok(()) | Err(WithdrawExpenseError::Conflict) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        organization.withdraw(expense, owner, time).await?;
+
+        let replay: Vec<_> = organization
+            .requester_events(owner, 0)
+            .try_collect()
+            .await?;
+        assert!(matches!(replay.as_slice(), [
+            StreamItem::Event(submitted), StreamItem::Event(withdrawn), StreamItem::End(_)
+        ] if matches!(&**submitted, ExpenseLifecycleEvent::ExpenseSubmitted { expense_id, .. } if *expense_id == expense)
+          && matches!(&**withdrawn, ExpenseLifecycleEvent::ExpenseWithdrawn { expense_id, requester_id, .. } if *expense_id == expense && *requester_id == owner)));
+        let hidden: Vec<_> = organization
+            .requester_events(other, 0)
+            .try_collect()
+            .await?;
+        assert!(matches!(hidden.as_slice(), [StreamItem::End(_)]));
+        Ok(())
+    }
 
     #[test]
     fn department_queries_are_organization_scoped() {

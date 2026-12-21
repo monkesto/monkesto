@@ -22,7 +22,9 @@ const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeS
 export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
   const path = `/expense/${encodeURIComponent(handle.props.organizationId)}/`;
   const signIn = `/signin?next=${encodeURIComponent(path)}`;
-  const requests = new Map<string, RequestSummary>();
+  const requests = new Map<string, RequestSummary & { withdrawn: boolean }>();
+  const withdrawing = new Set<string>();
+  const withdrawalErrors = new Map<string, string>();
   let context: FormContext | undefined;
   let source: EventSource | undefined;
   let contextError = "";
@@ -72,9 +74,21 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
     feed.addEventListener("ExpenseSubmitted", raw => {
       try {
         const request: RequestSummary = JSON.parse((raw as MessageEvent<string>).data);
-        requests.set(request.id, request);
+        requests.set(request.id, { ...request, withdrawn: false });
       } catch {
         listStatus = "Could not read a request update.";
+      }
+      handle.update();
+    });
+    feed.addEventListener("ExpenseWithdrawn", raw => {
+      try {
+        const { id } = JSON.parse((raw as MessageEvent<string>).data) as { id: string };
+        const request = requests.get(id);
+        if (!request) throw new Error("Missing expense");
+        request.withdrawn = true;
+        withdrawalErrors.delete(id);
+      } catch {
+        listStatus = "Could not read a withdrawal update.";
       }
       handle.update();
     });
@@ -118,6 +132,31 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
       submitStatus = "Could not confirm submission. Check My Requests before trying again.";
     } finally {
       submitting = false;
+      if (!handle.signal.aborted) handle.update();
+    }
+  });
+
+  const withdraw = (id: string) => on<HTMLButtonElement, "click">("click", async () => {
+    if (withdrawing.has(id) || requests.get(id)?.withdrawn) return;
+    if (!window.confirm("Withdraw this expense request?")) return;
+    withdrawing.add(id);
+    withdrawalErrors.delete(id);
+    handle.update();
+    try {
+      const response = await fetch(`${path}${encodeURIComponent(id)}/withdraw`, { method: "POST", signal: handle.signal });
+      if (response.status === 401) {
+        sessionEnded();
+      } else if (!response.ok && !requests.get(id)?.withdrawn) {
+        withdrawalErrors.set(id, response.status === 409
+          ? "This request changed. Check its status before trying again."
+          : "Could not withdraw this request.");
+      }
+    } catch {
+      if (!requests.get(id)?.withdrawn) {
+        withdrawalErrors.set(id, "Could not confirm withdrawal. Check its status before trying again.");
+      }
+    } finally {
+      withdrawing.delete(id);
       if (!handle.signal.aborted) handle.update();
     }
   });
@@ -183,10 +222,16 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
             <li key={request.id} className="space-y-1 py-3">
               <div className="flex flex-wrap justify-between gap-x-3">
                 <span className="font-medium">{request.payee} · ${request.amount}</span>
-                <span>Awaiting approval</span>
+                <span>{request.withdrawn ? "Withdrawn" : "Awaiting approval"}</span>
               </div>
               <p>{request.description}</p>
               <p className="text-sm">{request.departmentName} · {request.delivery} · <time dateTime={request.timestamp}>{dateTime.format(new Date(request.timestamp))}</time></p>
+              {!request.withdrawn && (
+                <button className="text-sm underline disabled:opacity-50" type="button" disabled={withdrawing.has(request.id)} mix={withdraw(request.id)}>
+                  {withdrawing.has(request.id) ? "Withdrawing…" : "Withdraw"}
+                </button>
+              )}
+              {withdrawalErrors.has(request.id) && <p role="status">{withdrawalErrors.get(request.id)}</p>}
             </li>
           ))}
         </ul>

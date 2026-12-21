@@ -184,7 +184,8 @@ optional PDF, JPEG, or PNG receipts in a single multipart request. The File
 service limits each receipt to 10 MiB and the request is limited to 50 MiB.
 Expense records `ExpenseSubmitted` after storing the receipts. My Requests
 replays a single organization- and requester-filtered event stream at
-`/expense/{organization_id}/events`.
+`/expense/{organization_id}/events`. Requesters can withdraw a pending expense
+from My Requests. The list retains the request and shows it as Withdrawn.
 
 Organization admins can open `/expense/{organization_id}/department/` to
 list and add departments. A POST to that URL appends `DepartmentCreated`
