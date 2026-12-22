@@ -94,6 +94,7 @@ pub(super) enum RequestStatus {
     Pending,
     Withdrawn,
     Approved,
+    Fulfilled,
     Rejected { reason: String },
 }
 
@@ -102,7 +103,7 @@ pub(super) struct ExpenseRequest {
     pub timestamp: Timestamp,
     pub submission: Submission,
     pub status: RequestStatus,
-    version: PgEventId,
+    pub version: PgEventId,
 }
 
 pub(super) fn apply_expense_event(
@@ -136,6 +137,12 @@ pub(super) fn apply_expense_event(
         ExpenseLifecycleEvent::ExpenseApproved { expense_id, .. } => {
             (expense_id, RequestStatus::Approved)
         }
+        ExpenseLifecycleEvent::ExpenseApprovalRevoked { expense_id, .. } => {
+            (expense_id, RequestStatus::Pending)
+        }
+        ExpenseLifecycleEvent::ExpenseFulfilled { expense_id, .. } => {
+            (expense_id, RequestStatus::Fulfilled)
+        }
         ExpenseLifecycleEvent::ExpenseRejected {
             expense_id, reason, ..
         } => (expense_id, RequestStatus::Rejected { reason }),
@@ -149,6 +156,8 @@ pub(super) fn apply_expense_event(
 pub(super) enum ReviewDecision {
     Approve,
     Reject(String),
+    RevokeApproval,
+    MarkCheckWritten,
 }
 
 impl OrganizationExpenseStore {
@@ -264,16 +273,16 @@ impl OrganizationExpenseStore {
             RequestStatus::Pending => {}
             _ => return Err(ExpenseTransitionError::Conflict),
         }
-        self.append_pending_transition(
+        self.append_transition(
             expense_id,
-            request,
-            ExpenseEvent::ExpenseWithdrawn {
+            request.version,
+            vec![ExpenseEvent::ExpenseWithdrawn {
                 organization_id: self.organization_id,
                 expense_id,
                 requester_id: user_id,
                 authority: Authority::Direct(Actor::User(user_id)),
                 timestamp,
-            },
+            }],
         )
         .await
     }
@@ -289,40 +298,61 @@ impl OrganizationExpenseStore {
         let organization_id = self.organization_id;
         let requester_id = request.requester_id;
         let authority = Authority::Direct(Actor::User(actor));
-        let event = match decision {
-            ReviewDecision::Approve => ExpenseEvent::ExpenseApproved {
-                organization_id,
-                expense_id,
-                requester_id,
-                authority,
-                timestamp,
-                approver_id: actor,
-                automatic: false,
-            },
-            ReviewDecision::Reject(reason) => ExpenseEvent::ExpenseRejected {
-                organization_id,
-                expense_id,
-                requester_id,
-                authority,
-                timestamp,
-                reason,
-            },
+        let approval = || ExpenseEvent::ExpenseApproved {
+            organization_id,
+            expense_id,
+            requester_id,
+            authority,
+            timestamp,
+            approver_id: actor,
+            automatic: false,
         };
-        self.append_pending_transition(expense_id, request, event)
+        let fulfilled = || ExpenseEvent::ExpenseFulfilled {
+            organization_id,
+            expense_id,
+            requester_id,
+            authority,
+            timestamp,
+        };
+        let events = match (decision, &request.status) {
+            (ReviewDecision::Approve, RequestStatus::Pending) => vec![approval()],
+            (ReviewDecision::Reject(reason), RequestStatus::Pending) => {
+                vec![ExpenseEvent::ExpenseRejected {
+                    organization_id,
+                    expense_id,
+                    requester_id,
+                    authority,
+                    timestamp,
+                    reason,
+                }]
+            }
+            (ReviewDecision::RevokeApproval, RequestStatus::Approved) => {
+                vec![ExpenseEvent::ExpenseApprovalRevoked {
+                    organization_id,
+                    expense_id,
+                    requester_id,
+                    authority,
+                    timestamp,
+                }]
+            }
+            (ReviewDecision::MarkCheckWritten, RequestStatus::Pending) => {
+                vec![approval(), fulfilled()]
+            }
+            (ReviewDecision::MarkCheckWritten, RequestStatus::Approved) => vec![fulfilled()],
+            _ => return Err(ExpenseTransitionError::Conflict),
+        };
+        self.append_transition(expense_id, request.version, events)
             .await
     }
 
-    async fn append_pending_transition(
+    async fn append_transition(
         &self,
         expense_id: ExpenseId,
-        request: ExpenseRequest,
-        event: ExpenseEvent,
+        version: PgEventId,
+        events: Vec<ExpenseEvent>,
     ) -> Result<(), ExpenseTransitionError> {
-        if request.status != RequestStatus::Pending {
-            return Err(ExpenseTransitionError::Conflict);
-        }
         self.store
-            .append(vec![event], self.expense_query(expense_id), request.version)
+            .append(events, self.expense_query(expense_id), version)
             .await
             .map_err(|error| match error {
                 StoreError::Concurrency => ExpenseTransitionError::Conflict,
@@ -649,6 +679,100 @@ mod tests {
                 reason: reason.into()
             }
         );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = false)]
+    #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]
+    async fn check_written_records_approval_and_conflicts_with_revocation(
+        database: PgPool,
+    ) -> Result<(), axum::BoxError> {
+        use crate::expense::event::Delivery;
+
+        let store = open(&database).await?;
+        let organization = store.organization(OrganizationId::new());
+        let owner = UserId::new();
+        let approver = UserId::new();
+        let time = Timestamp(chrono::DateTime::UNIX_EPOCH);
+        let submission = Submission {
+            department_id: DepartmentId::new(),
+            amount_cents: 1234,
+            payee: "Jordan Lee".into(),
+            description: "Supplies".into(),
+            delivery: Delivery::Pickup,
+            receipt_file_ids: Vec::new(),
+        };
+
+        let pending = ExpenseId::new();
+        organization
+            .submit(pending, owner, submission.clone(), time, false)
+            .await?;
+        let request = organization.expense(pending).await?.unwrap();
+        organization
+            .record_review(
+                pending,
+                request,
+                approver,
+                ReviewDecision::MarkCheckWritten,
+                time,
+            )
+            .await?;
+        let replay: Vec<_> = organization
+            .requester_events(owner, 0)
+            .try_collect()
+            .await?;
+        assert!(matches!(replay.as_slice(), [
+            StreamItem::Event(submitted), StreamItem::Event(approved), StreamItem::Event(fulfilled), StreamItem::End(_)
+        ] if matches!(&**submitted, ExpenseLifecycleEvent::ExpenseSubmitted { expense_id, .. } if *expense_id == pending)
+          && matches!(&**approved, ExpenseLifecycleEvent::ExpenseApproved { expense_id, approver_id, automatic: false, .. } if *expense_id == pending && *approver_id == approver)
+          && matches!(&**fulfilled, ExpenseLifecycleEvent::ExpenseFulfilled { expense_id, .. } if *expense_id == pending)));
+        let request = organization.expense(pending).await?.unwrap();
+        assert_eq!(request.status, RequestStatus::Fulfilled);
+        assert!(matches!(
+            organization
+                .record_review(
+                    pending,
+                    request,
+                    approver,
+                    ReviewDecision::RevokeApproval,
+                    time
+                )
+                .await,
+            Err(ExpenseTransitionError::Conflict)
+        ));
+
+        let approved = ExpenseId::new();
+        organization
+            .submit(approved, owner, submission, time, true)
+            .await?;
+        let for_treasury = organization.expense(approved).await?.unwrap();
+        let for_approver = organization.expense(approved).await?.unwrap();
+        let (fulfilled, revoked) = tokio::join!(
+            organization.record_review(
+                approved,
+                for_treasury,
+                approver,
+                ReviewDecision::MarkCheckWritten,
+                time
+            ),
+            organization.record_review(
+                approved,
+                for_approver,
+                approver,
+                ReviewDecision::RevokeApproval,
+                time
+            ),
+        );
+        let status = organization.expense(approved).await?.unwrap().status;
+        match (fulfilled, revoked) {
+            (Ok(()), Err(ExpenseTransitionError::Conflict)) => {
+                assert_eq!(status, RequestStatus::Fulfilled)
+            }
+            (Err(ExpenseTransitionError::Conflict), Ok(())) => {
+                assert_eq!(status, RequestStatus::Pending)
+            }
+            result => panic!("expected precisely one transition to commit: {result:?}"),
+        }
         Ok(())
     }
 

@@ -91,6 +91,7 @@ async fn page(
 struct DepartmentChoice {
     id: String,
     name: String,
+    can_approve: bool,
 }
 
 #[derive(Serialize)]
@@ -127,14 +128,17 @@ async fn form_context(
             crate::tracing::error!(%error, "failed to load organization membership");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
-    let can_review = super::current_member(role)
-        && !state
+    let approver_departments = if super::current_member(role) {
+        state
             .expense_store
             .organization(id)
             .approver_departments(user.id)
             .await
             .map_err(super::review::server_error)?
-            .is_empty();
+    } else {
+        Default::default()
+    };
+    let can_manage_departments = super::admin_access(id, role).is_some();
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(FormContext {
@@ -144,10 +148,11 @@ async fn form_context(
                 .map(|(id, name)| DepartmentChoice {
                     id: id.to_string(),
                     name,
+                    can_approve: approver_departments.contains(&id),
                 })
                 .collect(),
-            can_manage_departments: super::admin_access(id, role).is_some(),
-            can_review,
+            can_manage_departments,
+            can_review: can_manage_departments || !approver_departments.is_empty(),
         }),
     ))
 }
@@ -456,6 +461,12 @@ async fn events(
                             }
                             ExpenseLifecycleEvent::ExpenseRejected { expense_id, reason, .. } => {
                                 yield Event::default().event("ExpenseRejected").json_data(serde_json::json!({ "id": expense_id.to_string(), "reason": reason }))?;
+                            }
+                            ExpenseLifecycleEvent::ExpenseApprovalRevoked { expense_id, .. } => {
+                                yield Event::default().event("ExpenseApprovalRevoked").json_data(serde_json::json!({ "id": expense_id.to_string() }))?;
+                            }
+                            ExpenseLifecycleEvent::ExpenseFulfilled { expense_id, .. } => {
+                                yield Event::default().event("ExpenseFulfilled").json_data(serde_json::json!({ "id": expense_id.to_string() }))?;
                             }
                             ExpenseLifecycleEvent::ExpenseSubmitted { expense_id, timestamp, submission, .. } => {
                                 if !departments.contains_key(&submission.department_id) {

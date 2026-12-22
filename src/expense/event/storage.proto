@@ -15,11 +15,13 @@ message StoredExpenseEvent {
   oneof payload {
     Department department_created = 3;
     Submitted expense_submitted = 7;
-    Withdrawn expense_withdrawn = 8;
+    ExpenseOwner expense_withdrawn = 8;
     Approver department_approver_assigned = 9;
     Approver department_approver_removed = 10;
     Approved expense_approved = 11;
     Rejected expense_rejected = 12;
+    ExpenseOwner expense_approval_revoked = 13;
+    ExpenseOwner expense_fulfilled = 14;
   }
 
   message Department {
@@ -46,7 +48,7 @@ message StoredExpenseEvent {
     }
   }
 
-  message Withdrawn {
+  message ExpenseOwner {
     required string expense_id = 1;
     required string requester_id = 2;
   }

@@ -13,7 +13,7 @@ use disintegrate::Event;
 
 #[derive(Clone, Debug, PartialEq, Eq, Event)]
 #[stream(DepartmentEvent, [DepartmentCreated, DepartmentApproverAssigned, DepartmentApproverRemoved])]
-#[stream(ExpenseLifecycleEvent, [ExpenseSubmitted, ExpenseWithdrawn, ExpenseApproved, ExpenseRejected])]
+#[stream(ExpenseLifecycleEvent, [ExpenseSubmitted, ExpenseWithdrawn, ExpenseApproved, ExpenseRejected, ExpenseApprovalRevoked, ExpenseFulfilled])]
 pub enum ExpenseEvent {
     DepartmentCreated {
         #[id]
@@ -86,6 +86,26 @@ pub enum ExpenseEvent {
         timestamp: Timestamp,
         reason: String,
     },
+    ExpenseApprovalRevoked {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        expense_id: ExpenseId,
+        #[id]
+        requester_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+    ExpenseFulfilled {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        expense_id: ExpenseId,
+        #[id]
+        requester_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +127,7 @@ pub enum Delivery {
 impl From<ExpenseEvent> for StoredExpenseEvent {
     fn from(event: ExpenseEvent) -> Self {
         use stored_expense_event::{
-            Approver, MailingAddress, Payload, Submitted, Withdrawn, submitted,
+            Approver, ExpenseOwner, MailingAddress, Payload, Submitted, submitted,
         };
         let (organization_id, authority, timestamp, payload) = match event {
             ExpenseEvent::DepartmentCreated {
@@ -196,7 +216,7 @@ impl From<ExpenseEvent> for StoredExpenseEvent {
                 organization_id,
                 authority,
                 timestamp,
-                Payload::ExpenseWithdrawn(Withdrawn {
+                Payload::ExpenseWithdrawn(ExpenseOwner {
                     expense_id: expense_id.to_string(),
                     requester_id: requester_id.to_string(),
                 }),
@@ -235,6 +255,36 @@ impl From<ExpenseEvent> for StoredExpenseEvent {
                     expense_id: expense_id.to_string(),
                     requester_id: requester_id.to_string(),
                     reason,
+                }),
+            ),
+            ExpenseEvent::ExpenseApprovalRevoked {
+                organization_id,
+                expense_id,
+                requester_id,
+                authority,
+                timestamp,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::ExpenseApprovalRevoked(ExpenseOwner {
+                    expense_id: expense_id.to_string(),
+                    requester_id: requester_id.to_string(),
+                }),
+            ),
+            ExpenseEvent::ExpenseFulfilled {
+                organization_id,
+                expense_id,
+                requester_id,
+                authority,
+                timestamp,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::ExpenseFulfilled(ExpenseOwner {
+                    expense_id: expense_id.to_string(),
+                    requester_id: requester_id.to_string(),
                 }),
             ),
         };
@@ -328,6 +378,20 @@ impl TryFrom<StoredExpenseEvent> for ExpenseEvent {
                 expense_id: payload.expense_id.parse()?,
                 requester_id: payload.requester_id.parse()?,
                 reason: payload.reason,
+            },
+            Payload::ExpenseApprovalRevoked(payload) => Self::ExpenseApprovalRevoked {
+                organization_id,
+                authority,
+                timestamp,
+                expense_id: payload.expense_id.parse()?,
+                requester_id: payload.requester_id.parse()?,
+            },
+            Payload::ExpenseFulfilled(payload) => Self::ExpenseFulfilled {
+                organization_id,
+                authority,
+                timestamp,
+                expense_id: payload.expense_id.parse()?,
+                requester_id: payload.requester_id.parse()?,
             },
         })
     }

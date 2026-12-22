@@ -73,6 +73,46 @@ pub(super) async fn eligible_departments(
         .await?)
 }
 
+#[derive(Default, PartialEq, Eq)]
+struct QueueAccess {
+    admin: bool,
+    departments: HashSet<DepartmentId>,
+}
+
+impl QueueAccess {
+    fn has_access(&self) -> bool {
+        self.admin || !self.departments.is_empty()
+    }
+
+    fn can_view(&self, department: DepartmentId) -> bool {
+        self.admin || self.departments.contains(&department)
+    }
+}
+
+async fn queue_access(
+    state: &AppState,
+    organization: OrganizationId,
+    user: UserId,
+) -> Result<QueueAccess, BoxError> {
+    let role = state
+        .organization_service
+        .membership(organization, user)
+        .await?;
+    let departments = if super::current_member(role) {
+        state
+            .expense_store
+            .organization(organization)
+            .approver_departments(user)
+            .await?
+    } else {
+        HashSet::new()
+    };
+    Ok(QueueAccess {
+        admin: super::admin_access(organization, role).is_some(),
+        departments,
+    })
+}
+
 async fn page(
     State(state): State<AppState>,
     Path(raw): Path<String>,
@@ -85,10 +125,10 @@ async fn page(
         );
     };
     organization(&state, id).await?;
-    if eligible_departments(&state, id, user.id)
+    if !queue_access(&state, id, user.id)
         .await
         .map_err(server_error)?
-        .is_empty()
+        .has_access()
     {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -103,18 +143,15 @@ async fn authorized_request(
     state: &AppState,
     organization: OrganizationId,
     expense: ExpenseId,
-    user: UserId,
+    access: &QueueAccess,
 ) -> Result<ExpenseRequest, StatusCode> {
-    let allowed = eligible_departments(state, organization, user)
-        .await
-        .map_err(server_error)?;
     state
         .expense_store
         .organization(organization)
         .expense(expense)
         .await
         .map_err(server_error)?
-        .filter(|request| allowed.contains(&request.submission.department_id))
+        .filter(|request| access.can_view(request.submission.department_id))
         .ok_or(StatusCode::NOT_FOUND)
 }
 
@@ -123,6 +160,7 @@ async fn authorized_request(
 struct DecisionForm {
     decision: String,
     reason: Option<String>,
+    version: Option<i64>,
 }
 
 async fn decide(
@@ -150,11 +188,50 @@ async fn decide(
             }
             ReviewDecision::Reject(reason.to_owned())
         }
-        _ => return Err((StatusCode::BAD_REQUEST, "Choose Approve or Reject.")),
+        "revoke_approval" => ReviewDecision::RevokeApproval,
+        "mark_check_written" => ReviewDecision::MarkCheckWritten,
+        _ => return Err((StatusCode::BAD_REQUEST, "Invalid expense decision.")),
     };
-    let request = authorized_request(&state, org, expense, user.id)
+    let access = queue_access(&state, org, user.id)
+        .await
+        .map_err(|error| (server_error(error), "Could not check review access."))?;
+    let request = authorized_request(&state, org, expense, &access)
         .await
         .map_err(|status| (status, "Could not open this expense for review."))?;
+    let can_approve = access
+        .departments
+        .contains(&request.submission.department_id);
+    let permitted = match decision {
+        ReviewDecision::MarkCheckWritten => {
+            access.admin && (request.status != RequestStatus::Pending || can_approve)
+        }
+        _ => can_approve,
+    };
+    if !permitted {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "You cannot take this action on the request.",
+        ));
+    }
+    if matches!(
+        decision,
+        ReviewDecision::RevokeApproval | ReviewDecision::MarkCheckWritten
+    ) && form.version.is_none()
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Reload the queue before taking this action.",
+        ));
+    }
+    if form
+        .version
+        .is_some_and(|version| version != request.version)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "This request changed. Check its current status.",
+        ));
+    }
     state
         .expense_store
         .organization(org)
@@ -169,7 +246,7 @@ async fn decide(
         .map_err(|error| match error {
             ExpenseTransitionError::Conflict => (
                 StatusCode::CONFLICT,
-                "This request is no longer awaiting approval.",
+                "This request changed or is no longer eligible for this action.",
             ),
             ExpenseTransitionError::NotFound => (StatusCode::NOT_FOUND, "Expense not found."),
             ExpenseTransitionError::Store(error) => {
@@ -188,7 +265,10 @@ async fn receipt(
     let org = organization_id(&raw_org)?;
     let expense = raw_expense.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
     let file: FileId = raw_file.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
-    let request = authorized_request(&state, org, expense, user.id).await?;
+    let access = queue_access(&state, org, user.id)
+        .await
+        .map_err(server_error)?;
+    let request = authorized_request(&state, org, expense, &access).await?;
     if !request.submission.receipt_file_ids.contains(&file) {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -226,6 +306,9 @@ struct ReviewRow<'a> {
     mailing_address: Option<&'a str>,
     receipts: Vec<String>,
     status: &'a RequestStatus,
+    version: String,
+    can_approve: bool,
+    can_mark_check_written: bool,
 }
 
 async fn events(
@@ -236,10 +319,10 @@ async fn events(
 ) -> Result<impl IntoResponse, StatusCode> {
     let user = session.user.ok_or(StatusCode::UNAUTHORIZED)?;
     let org = organization_id(&raw)?;
-    if eligible_departments(&state, org, user.id)
+    if !queue_access(&state, org, user.id)
         .await
         .map_err(server_error)?
-        .is_empty()
+        .has_access()
     {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -253,7 +336,7 @@ async fn events(
     let stream = async_stream::try_stream! {
         yield Event::default().comment("connected");
         let mut cursor = 0;
-        let mut previous_departments = HashSet::new();
+        let mut previous_access = QueueAccess::default();
         let mut requests = HashMap::new();
         'poll: loop {
             let mut changed = false;
@@ -265,7 +348,7 @@ async fn events(
                         StreamItem::End(head) if head < cursor => {
                             cursor = 0;
                             requests.clear();
-                            previous_departments.clear();
+                            previous_access = QueueAccess::default();
                             yield Event::default().event("reset").data("{}");
                             continue 'poll;
                         }
@@ -278,21 +361,22 @@ async fn events(
                     }
                 }
             }
-            let allowed = eligible_departments(&state, org, user.id).await?;
-            if allowed.is_empty() {
+            let access = queue_access(&state, org, user.id).await?;
+            if !access.has_access() {
                 yield Event::default().event("access-ended").data("{}");
                 break;
             }
-            if changed || allowed != previous_departments {
+            if changed || access != previous_access {
                 let names: HashMap<_, _> = store.departments().await?.into_iter().collect();
                 let mut rows = requests.iter()
-                    .filter(|(_, request)| allowed.contains(&request.submission.department_id))
+                    .filter(|(_, request)| access.can_view(request.submission.department_id))
                     .map(|(id, request)| {
                         let submission = &request.submission;
                         let (delivery, recipient, address) = match &submission.delivery {
                             Delivery::Pickup => ("Pickup", None, None),
                             Delivery::Mail { recipient, address } => ("Mail", Some(recipient.as_str()), Some(address.as_str())),
                         };
+                        let can_approve = access.departments.contains(&submission.department_id);
                         ReviewRow {
                             id: id.to_string(),
                             timestamp: request.timestamp.to_rfc3339(),
@@ -305,15 +389,17 @@ async fn events(
                             mailing_address: address,
                             receipts: submission.receipt_file_ids.iter().map(ToString::to_string).collect(),
                             status: &request.status,
+                            version: request.version.to_string(),
+                            can_approve,
+                            can_mark_check_written: access.admin && (request.status == RequestStatus::Approved || (request.status == RequestStatus::Pending && can_approve)),
                         }
                     }).collect::<Vec<_>>();
                 rows.sort_by(|a, b| {
-                    (a.status != &RequestStatus::Pending).cmp(&(b.status != &RequestStatus::Pending))
-                        .then_with(|| b.timestamp.cmp(&a.timestamp))
+                    b.timestamp.cmp(&a.timestamp)
                         .then_with(|| a.id.cmp(&b.id))
                 });
                 yield Event::default().event("ReviewQueue").json_data(rows)?;
-                previous_departments = allowed;
+                previous_access = access;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }

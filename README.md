@@ -203,7 +203,10 @@ Current members with active department approver assignments can open
 `/expense/{organization_id}/review/` to review requests and open receipts for
 their assigned departments. They can approve a pending request or reject it
 with a reason. Eligible submitters automatically approve their own requests
-as part of submission.
+as part of submission. Organization admins use the same queue to see all
+organization requests and mark checks written. An admin who can also approve
+the request can mark a pending request's check written in one step. Department
+approvers can revoke an approval before fulfillment.
 
 Global admin status alone does not grant access.
 

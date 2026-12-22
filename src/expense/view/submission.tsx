@@ -3,7 +3,7 @@ import { statusLabel, type RequestStatus } from "./review";
 
 type FormContext = {
   organizationName: string;
-  departments: { id: string; name: string }[];
+  departments: { id: string; name: string; canApprove: boolean }[];
   canManageDepartments: boolean;
   canReview: boolean;
 };
@@ -33,6 +33,7 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
   let listStatus = "Loading your requests…";
   let submitStatus = "";
   let delivery = "pickup";
+  let departmentId = "";
   let submitting = false;
   let signedOut = false;
 
@@ -86,6 +87,8 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
       ExpenseWithdrawn: "withdrawn",
       ExpenseApproved: "approved",
       ExpenseRejected: "rejected",
+      ExpenseApprovalRevoked: "pending",
+      ExpenseFulfilled: "fulfilled",
     } as const;
     for (const event of Object.keys(transitions) as (keyof typeof transitions)[]) {
       feed.addEventListener(event, raw => {
@@ -115,6 +118,11 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
     });
   });
 
+  const changeDepartment = on<HTMLSelectElement, "change">("change", event => {
+    departmentId = event.currentTarget.value;
+    handle.update();
+  });
+
   const changeDelivery = on<HTMLSelectElement, "change">("change", event => {
     delivery = event.currentTarget.value;
     handle.update();
@@ -134,6 +142,7 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
       if (response.ok) {
         form.reset();
         delivery = "pickup";
+        departmentId = "";
         submitStatus = "Expense submitted.";
       } else {
         submitStatus = await response.text() || "Could not submit the expense.";
@@ -177,7 +186,7 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
         <a className="text-sm underline" href="/expense/">Expense organizations</a>
         {context && <p>{context.organizationName}</p>}
         <h1 className="text-3xl font-semibold">Request a check</h1>
-        {context?.canReview && <a className="mr-4 text-sm underline" href={`${path}review/`}>Review expenses</a>}
+        {context?.canReview && <a className="mr-4 text-sm underline" href={`${path}review/`}>Expense queue</a>}
         {context?.canManageDepartments && <a className="text-sm underline" href={`${path}department/`}>Manage departments</a>}
       </header>
       {contextError && <p role="alert">{contextError}</p>}
@@ -192,7 +201,7 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
             </label>
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="block space-y-1">Department
-                <select className={fieldClass} name="department_id" required>
+                <select className={fieldClass} name="department_id" mix={changeDepartment} required>
                   <option value="">Choose a department</option>
                   {context.departments.map(department => <option key={department.id} value={department.id}>{department.name}</option>)}
                 </select>
@@ -219,7 +228,11 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
               <input className={fieldClass} name="receipts" type="file" accept="application/pdf,image/jpeg,image/png" multiple />
               <span className="block text-sm">PDF, JPEG, or PNG. Up to 10 MiB per file.</span>
             </label>
-            <button className="rounded-md bg-indigo-600 px-4 py-2 font-medium text-white disabled:opacity-50" type="submit">Submit expense</button>
+            <button className="rounded-md bg-indigo-600 px-4 py-2 font-medium text-white disabled:opacity-50" type="submit">
+              {context.departments.some(department => department.id === departmentId && department.canApprove)
+                ? "Submit and approve"
+                : "Submit expense"}
+            </button>
           </fieldset>
           <p role="status">{submitStatus}</p>
         </form>
