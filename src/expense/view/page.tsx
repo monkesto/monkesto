@@ -9,9 +9,12 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
   const organizationId = handle.props.organizationId;
   const departments = new Map<string, DepartmentCreated>();
   const assignments = new Map<string, Set<string>>();
+  const treasurers = new Set<string>();
   const updating = new Set<string>();
   const assignmentErrors = new Map<string, string>();
   const departmentPath = `/expense/${encodeURIComponent(organizationId)}/department/`;
+  const treasuryPath = `${departmentPath}treasury-access`;
+  const approverPath = (id: string) => `${departmentPath}${encodeURIComponent(id)}/approver`;
   let roster: Map<string, RosterEntry> | undefined;
   let feed: EventSource | undefined;
   let connection = 0;
@@ -23,6 +26,7 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
   function clearDepartments() {
     departments.clear();
     assignments.clear();
+    treasurers.clear();
     assignmentErrors.clear();
     roster = undefined;
   }
@@ -69,8 +73,20 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
           } else {
             assignments.get(departmentId)?.delete(userId);
           }
-          assignmentErrors.delete(departmentId);
+          assignmentErrors.delete(approverPath(departmentId));
         } catch { feedStatus = "Could not read an approver update."; }
+        handle.update();
+      });
+    }
+    for (const kind of ["TreasuryAccessGranted", "TreasuryAccessRemoved"]) {
+      source.addEventListener(kind, raw => {
+        if (current !== connection) return;
+        try {
+          const { userId }: { userId: string } = JSON.parse((raw as MessageEvent<string>).data);
+          if (kind === "TreasuryAccessGranted") treasurers.add(userId);
+          else treasurers.delete(userId);
+          assignmentErrors.delete(treasuryPath);
+        } catch { feedStatus = "Could not read a treasury access update."; }
         handle.update();
       });
     }
@@ -154,14 +170,14 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
     }
   });
 
-  async function setApprover(departmentId: string, userId: string, assigned: boolean) {
-    if (!userId || updating.has(departmentId)) return false;
+  async function setAssignment(target: string, userId: string, assigned: boolean) {
+    if (!userId || updating.has(target)) return false;
     const current = connection;
-    updating.add(departmentId);
-    assignmentErrors.delete(departmentId);
+    updating.add(target);
+    assignmentErrors.delete(target);
     handle.update();
     try {
-      const response = await fetch(`${departmentPath}${encodeURIComponent(departmentId)}/approver`, {
+      const response = await fetch(target, {
         method: "POST",
         body: new URLSearchParams({ user_id: userId, assigned: String(assigned) }),
         signal: handle.signal,
@@ -172,38 +188,36 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
         feed?.close();
         showUnavailableFeed();
       } else {
-        assignmentErrors.set(departmentId, await response.text() || "Could not update the approver.");
+        assignmentErrors.set(target, await response.text() || "Could not update the assignment.");
       }
     } catch {
-      if (current === connection) assignmentErrors.set(departmentId, "Could not confirm the approver change.");
+      if (current === connection) assignmentErrors.set(target, "Could not confirm the assignment change.");
     } finally {
-      updating.delete(departmentId);
+      updating.delete(target);
       if (!handle.signal.aborted) handle.update();
     }
     return false;
   }
 
-  const assignApprover = (departmentId: string) => on<HTMLFormElement, "submit">("submit", async event => {
+  const assignMember = (target: string) => on<HTMLFormElement, "submit">("submit", async event => {
     event.preventDefault();
     const form = event.currentTarget;
     const id = new FormData(form).get("user_id");
-    if (typeof id === "string" && await setApprover(departmentId, id, true)) form.reset();
+    if (typeof id === "string" && await setAssignment(target, id, true)) form.reset();
   });
 
-  const removeApprover = (departmentId: string, userId: string) => on<HTMLButtonElement, "click">("click", () => {
-    void setApprover(departmentId, userId, false);
+  const removeMember = (target: string, userId: string) => on<HTMLButtonElement, "click">("click", () => {
+    void setAssignment(target, userId, false);
   });
 
-  function approversFor(department: DepartmentCreated) {
-    const ids = assignments.get(department.id) ?? new Set<string>();
+  function assignmentControls(target: string, ids: Set<string>, role: "approver" | "treasurer") {
     const available = [...(roster?.values() ?? [])]
       .filter(member => member.currentMember && member.email && !ids.has(member.userId))
       .sort((a, b) => (a.email ?? "").localeCompare(b.email ?? ""));
-    const busy = updating.has(department.id);
-    return <li key={department.id} className="space-y-3 py-4">
-      <h3 className="font-semibold">{department.name}</h3>
+    const busy = updating.has(target);
+    return <>
       {ids.size > 0 ? (
-        <ul aria-label="Assigned approvers" className="space-y-2">
+        <ul aria-label={`Assigned ${role}s`} className="space-y-2">
           {[...ids].map(id => {
             const member = roster?.get(id);
             return <li key={id} className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -212,27 +226,34 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
                   <span className="block text-sm text-gray-600 dark:text-gray-300">Active assignment · Not currently an organization member</span>
                 )}
               </span>
-              <button type="button" className="text-sm underline disabled:opacity-50" disabled={busy} mix={removeApprover(department.id, id)} aria-label={`Remove approver ${member?.email ?? id}`}>Remove</button>
+              <button type="button" className="text-sm underline disabled:opacity-50" disabled={busy} mix={removeMember(target, id)} aria-label={`Remove ${role} ${member?.email ?? id}`}>Remove</button>
             </li>;
           })}
         </ul>
-      ) : roster && <p className="text-sm">No approvers assigned.</p>}
+      ) : roster && <p className="text-sm">No {role}s assigned.</p>}
       {available.length > 0 ? (
-        <form className="flex flex-wrap items-end gap-3" mix={assignApprover(department.id)}>
+        <form className="flex flex-wrap items-end gap-3" mix={assignMember(target)}>
           <label className="block grow text-sm">Organization member
             <select name="user_id" className="block w-full rounded-md border border-gray-400 px-3 py-2 dark:bg-gray-900" required disabled={busy}>
               <option value="">Choose a member</option>
               {available.map(member => <option key={member.userId} value={member.userId}>{member.email}</option>)}
             </select>
           </label>
-          <button type="submit" className="rounded-md border border-gray-400 px-3 py-2 text-sm disabled:opacity-50" disabled={busy}>Assign approver</button>
+          <button type="submit" className="rounded-md border border-gray-400 px-3 py-2 text-sm disabled:opacity-50" disabled={busy}>{role === "approver" ? "Assign approver" : "Grant treasury access"}</button>
         </form>
       ) : roster && (
         <p className="text-sm text-gray-600 dark:text-gray-300">
           No other current members to assign. <a className="underline" href={`/organization/${encodeURIComponent(organizationId)}`}>Manage organization members</a>
         </p>
       )}
-      {assignmentErrors.has(department.id) && <p role="status">{assignmentErrors.get(department.id)}</p>}
+      {assignmentErrors.has(target) && <p role="status">{assignmentErrors.get(target)}</p>}
+    </>;
+  }
+
+  function approversFor(department: DepartmentCreated) {
+    return <li key={department.id} className="space-y-3 py-4">
+      <h3 className="font-semibold">{department.name}</h3>
+      {assignmentControls(approverPath(department.id), assignments.get(department.id) ?? new Set(), "approver")}
     </li>;
   }
 
@@ -283,6 +304,13 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
           </ul>
         )}
       </section>
+      {roster && (
+        <section className="space-y-3" aria-labelledby="treasury-access">
+          <h2 id="treasury-access" className="text-lg font-semibold">Treasury access</h2>
+          <p className="text-sm">Grant treasury access to members who write checks. Admins can grant it to themselves.</p>
+          {assignmentControls(treasuryPath, treasurers, "treasurer")}
+        </section>
+      )}
     </main>
   );
 }

@@ -203,10 +203,13 @@ Current members with active department approver assignments can open
 `/expense/{organization_id}/review/` to review requests and open receipts for
 their assigned departments. They can approve a pending request or reject it
 with a reason. Eligible submitters automatically approve their own requests
-as part of submission. Organization admins use the same queue to see all
+as part of submission. Members with treasury access use the same queue to see all
 organization requests and mark checks written. An admin who can also approve
 the request can mark a pending request's check written in one step. Department
-approvers can revoke an approval before fulfillment.
+approvers can revoke an approval before fulfillment. Admins with treasury access can undo a
+check-written confirmation to return the expense to Approved. From Departments,
+admins can grant treasury access to current members, including themselves, to view organization requests,
+open receipts, and mark checks written.
 
 Global admin status alone does not grant access.
 

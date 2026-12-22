@@ -1,5 +1,5 @@
 use super::{
-    DepartmentId, admin_access, current_member, event::DepartmentEvent,
+    DepartmentId, admin_access, current_member, event::ExpenseSettingsEvent,
     store::OrganizationExpenseStore,
 };
 use crate::AppState;
@@ -125,6 +125,7 @@ where
         // Replay from zero on every connection, including EventSource reconnects.
         let mut cursor = 0;
         let mut assignments: HashSet<(DepartmentId, UserId)> = HashSet::new();
+        let mut treasurers = HashSet::new();
         let mut previous_roster = None;
         yield Event::default().comment("connected");
         'poll: loop {
@@ -133,7 +134,7 @@ where
                 break;
             };
             let mut batch_size = 0;
-            let events = store.department_events(cursor);
+            let events = store.settings_events(cursor);
             futures_util::pin_mut!(events);
             while let Some(item) = events.try_next().await? {
                 if let StreamItem::End(head) = item && cursor > head {
@@ -143,7 +144,7 @@ where
                     batch_size += 1;
                     cursor = event.id();
                     let message = match event.into_inner() {
-                        DepartmentEvent::DepartmentCreated { organization_id, department_id, authority, timestamp, name } => {
+                        ExpenseSettingsEvent::DepartmentCreated { organization_id, department_id, authority, timestamp, name } => {
                             let message = DepartmentCreated {
                                 organization_id: organization_id.to_string(),
                                 timestamp: Some(prost_types::Timestamp {
@@ -158,17 +159,25 @@ where
                             payload.transcode_from(&message)?;
                             Event::default().event("DepartmentCreated").json_data(payload)?
                         }
-                        DepartmentEvent::DepartmentApproverAssigned { department_id, user_id, .. } => {
+                        ExpenseSettingsEvent::DepartmentApproverAssigned { department_id, user_id, .. } => {
                             assignments.insert((department_id, user_id));
                             Event::default().event("DepartmentApproverAssigned").json_data(ApproverChange {
                                 department_id: department_id.to_string(), user_id: user_id.to_string(),
                             })?
                         }
-                        DepartmentEvent::DepartmentApproverRemoved { department_id, user_id, .. } => {
+                        ExpenseSettingsEvent::DepartmentApproverRemoved { department_id, user_id, .. } => {
                             assignments.remove(&(department_id, user_id));
                             Event::default().event("DepartmentApproverRemoved").json_data(ApproverChange {
                                 department_id: department_id.to_string(), user_id: user_id.to_string(),
                             })?
+                        }
+                        ExpenseSettingsEvent::TreasuryAccessGranted { user_id, .. } => {
+                            treasurers.insert(user_id);
+                            Event::default().event("TreasuryAccessGranted").json_data(serde_json::json!({ "userId": user_id.to_string() }))?
+                        }
+                        ExpenseSettingsEvent::TreasuryAccessRemoved { user_id, .. } => {
+                            treasurers.remove(&user_id);
+                            Event::default().event("TreasuryAccessRemoved").json_data(serde_json::json!({ "userId": user_id.to_string() }))?
                         }
                     };
                     yield message.id(cursor.to_string());
@@ -178,6 +187,7 @@ where
             if batch_size == 64 { continue; }
             let users: HashSet<_> = members.iter().copied()
                 .chain(assignments.iter().map(|(_, user)| *user))
+                .chain(treasurers.iter().copied())
                 .collect();
             let roster = (members, users);
             if previous_roster.as_ref() != Some(&roster) {
@@ -199,7 +209,7 @@ where
 #[cfg(test)]
 mod scope_tests {
     use super::*;
-    use crate::organization::MembershipRole;
+    use crate::{expense::event::DepartmentEvent, organization::MembershipRole};
 
     #[sqlx::test(migrations = false)]
     #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]

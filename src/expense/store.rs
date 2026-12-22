@@ -1,6 +1,9 @@
 use super::{
     DepartmentId, ExpenseId,
-    event::{DepartmentEvent, ExpenseEvent, ExpenseLifecycleEvent, Submission},
+    event::{
+        DepartmentEvent, ExpenseEvent, ExpenseLifecycleEvent, ExpenseSettingsEvent, Submission,
+        TreasuryEvent,
+    },
 };
 use crate::authn::UserId;
 use crate::authority::{Actor, Authority};
@@ -134,7 +137,8 @@ pub(super) fn apply_expense_event(
         ExpenseLifecycleEvent::ExpenseWithdrawn { expense_id, .. } => {
             (expense_id, RequestStatus::Withdrawn)
         }
-        ExpenseLifecycleEvent::ExpenseApproved { expense_id, .. } => {
+        ExpenseLifecycleEvent::ExpenseApproved { expense_id, .. }
+        | ExpenseLifecycleEvent::ExpenseFulfillmentUndone { expense_id, .. } => {
             (expense_id, RequestStatus::Approved)
         }
         ExpenseLifecycleEvent::ExpenseApprovalRevoked { expense_id, .. } => {
@@ -158,6 +162,7 @@ pub(super) enum ReviewDecision {
     Reject(String),
     RevokeApproval,
     MarkCheckWritten,
+    UndoFulfillment,
 }
 
 impl OrganizationExpenseStore {
@@ -339,6 +344,15 @@ impl OrganizationExpenseStore {
                 vec![approval(), fulfilled()]
             }
             (ReviewDecision::MarkCheckWritten, RequestStatus::Approved) => vec![fulfilled()],
+            (ReviewDecision::UndoFulfillment, RequestStatus::Fulfilled) => {
+                vec![ExpenseEvent::ExpenseFulfillmentUndone {
+                    organization_id,
+                    expense_id,
+                    requester_id,
+                    authority,
+                    timestamp,
+                }]
+            }
             _ => return Err(ExpenseTransitionError::Conflict),
         };
         self.append_transition(expense_id, request.version, events)
@@ -502,6 +516,85 @@ impl OrganizationExpenseStore {
                 error => DepartmentApproverError::Store(error),
             })?;
         Ok(())
+    }
+
+    fn treasury_query(&self, user_id: UserId) -> StreamQuery<PgEventId, TreasuryEvent> {
+        let organization_id = self.organization_id;
+        query!(TreasuryEvent; organization_id == organization_id, user_id == user_id)
+    }
+
+    async fn treasury_assignment(&self, user_id: UserId) -> Result<(bool, PgEventId), StoreError> {
+        let query = self.treasury_query(user_id);
+        let mut stream = self.store.stream(&query);
+        let mut assigned = false;
+        let mut version = 0;
+        while let Some(item) = stream.try_next().await? {
+            if let StreamItem::Event(event) = item {
+                version = event.id();
+                assigned = matches!(
+                    event.into_inner(),
+                    TreasuryEvent::TreasuryAccessGranted { .. }
+                );
+            }
+        }
+        Ok((assigned, version))
+    }
+
+    pub(super) async fn has_treasury_assignment(
+        &self,
+        user_id: UserId,
+    ) -> Result<bool, StoreError> {
+        Ok(self.treasury_assignment(user_id).await?.0)
+    }
+
+    pub(super) async fn set_treasury_access(
+        &self,
+        user_id: UserId,
+        admin: UserId,
+        assigned: bool,
+        timestamp: Timestamp,
+    ) -> Result<(), StoreError> {
+        let (current, version) = self.treasury_assignment(user_id).await?;
+        if current == assigned {
+            return Ok(());
+        }
+        let organization_id = self.organization_id;
+        let authority = Authority::Direct(Actor::User(admin));
+        let event = if assigned {
+            ExpenseEvent::TreasuryAccessGranted {
+                organization_id,
+                user_id,
+                authority,
+                timestamp,
+            }
+        } else {
+            ExpenseEvent::TreasuryAccessRemoved {
+                organization_id,
+                user_id,
+                authority,
+                timestamp,
+            }
+        };
+        self.store
+            .append(vec![event], self.treasury_query(user_id), version)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) fn settings_events(
+        &self,
+        after: PgEventId,
+    ) -> impl Stream<Item = Result<StreamItem<PgEventId, ExpenseSettingsEvent>, StoreError>> + '_
+    {
+        let organization_id = self.organization_id;
+        let query =
+            query!(ExpenseSettingsEvent; organization_id == organization_id).change_origin(after);
+        async_stream::try_stream! {
+            let mut events = self.store.stream(&query);
+            while let Some(event) = events.try_next().await? {
+                yield event;
+            }
+        }
     }
 
     pub(super) async fn departments(&self) -> Result<Vec<(DepartmentId, String)>, StoreError> {
@@ -684,7 +777,7 @@ mod tests {
 
     #[sqlx::test(migrations = false)]
     #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]
-    async fn check_written_records_approval_and_conflicts_with_revocation(
+    async fn check_written_can_be_undone_and_conflicts_with_revocation(
         database: PgPool,
     ) -> Result<(), axum::BoxError> {
         use crate::expense::event::Delivery;
@@ -740,6 +833,49 @@ mod tests {
                 .await,
             Err(ExpenseTransitionError::Conflict)
         ));
+
+        let fulfilled = organization.expense(pending).await?.unwrap();
+        let stale = organization.expense(pending).await?.unwrap();
+        organization
+            .record_review(
+                pending,
+                fulfilled,
+                approver,
+                ReviewDecision::UndoFulfillment,
+                time,
+            )
+            .await?;
+        assert_eq!(
+            organization.expense(pending).await?.unwrap().status,
+            RequestStatus::Approved
+        );
+        assert!(matches!(
+            organization
+                .record_review(
+                    pending,
+                    stale,
+                    approver,
+                    ReviewDecision::UndoFulfillment,
+                    time
+                )
+                .await,
+            Err(ExpenseTransitionError::Conflict)
+        ));
+        let treasury = UserId::new();
+        let other_organization = store.organization(OrganizationId::new());
+        assert!(!organization.has_treasury_assignment(treasury).await?);
+        organization
+            .set_treasury_access(treasury, approver, true, time)
+            .await?;
+        organization
+            .set_treasury_access(treasury, approver, true, time)
+            .await?;
+        assert!(organization.has_treasury_assignment(treasury).await?);
+        assert!(!other_organization.has_treasury_assignment(treasury).await?);
+        organization
+            .set_treasury_access(treasury, approver, false, time)
+            .await?;
+        assert!(!organization.has_treasury_assignment(treasury).await?);
 
         let approved = ExpenseId::new();
         organization

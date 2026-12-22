@@ -89,6 +89,7 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
       ExpenseRejected: "rejected",
       ExpenseApprovalRevoked: "pending",
       ExpenseFulfilled: "fulfilled",
+      ExpenseFulfillmentUndone: "approved",
     } as const;
     for (const event of Object.keys(transitions) as (keyof typeof transitions)[]) {
       feed.addEventListener(event, raw => {

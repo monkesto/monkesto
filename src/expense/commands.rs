@@ -134,3 +134,64 @@ pub(super) async fn set_department_approver(
         })?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+pub(super) async fn set_treasury_access(
+    session: AuthSession,
+    State(state): State<AppState>,
+    Path(organization_id): Path<String>,
+    Form(form): Form<ApproverForm>,
+) -> Result<StatusCode, (StatusCode, &'static str)> {
+    let admin = session.user.ok_or((
+        StatusCode::UNAUTHORIZED,
+        "Sign in to manage treasury access.",
+    ))?;
+    let invalid_id = (StatusCode::BAD_REQUEST, "Invalid organization or user.");
+    let organization_id: OrganizationId = organization_id.parse().map_err(|_| invalid_id)?;
+    let user_id = form.user_id.parse().map_err(|_| invalid_id)?;
+    super::require_admin(&state, organization_id, admin.id)
+        .await
+        .map_err(|status| {
+            (
+                status,
+                "Only organization admins can manage treasury access.",
+            )
+        })?;
+    if form.assigned {
+        let role = state
+            .organization_service
+            .membership(organization_id, user_id)
+            .await
+            .map_err(|error| {
+                (
+                    super::review::server_error(error),
+                    "Could not check organization membership.",
+                )
+            })?;
+        if !super::current_member(role) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Choose a current organization member.",
+            ));
+        }
+    }
+    state
+        .expense_store
+        .organization(organization_id)
+        .set_treasury_access(
+            user_id,
+            admin.id,
+            form.assigned,
+            DefaultTimeProvider.get_time(),
+        )
+        .await
+        .map_err(|error| match error {
+            disintegrate_postgres::Error::Concurrency => {
+                (StatusCode::CONFLICT, "Treasury access changed. Try again.")
+            }
+            error => (
+                super::review::server_error(error),
+                "Could not update treasury access.",
+            ),
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}

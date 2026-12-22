@@ -27,10 +27,11 @@ type ReviewRow = {
   version: string;
   canApprove: boolean;
   canMarkCheckWritten: boolean;
+  canUndoFulfillment: boolean;
 };
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-type Decision = "approve" | "reject" | "revoke_approval" | "mark_check_written";
+type Decision = "approve" | "reject" | "revoke_approval" | "mark_check_written" | "undo_fulfillment";
 
 const actionClass = "rounded-md border border-gray-400 px-3 py-2 text-sm disabled:opacity-50";
 
@@ -113,6 +114,7 @@ export function ReviewPage(handle: Handle<{ organizationId: string }>) {
 
   const act = (row: ReviewRow, decision: Exclude<Decision, "reject">) => on<HTMLButtonElement, "click">("click", () => {
     if (decision === "mark_check_written" && !window.confirm("Confirm that the check has been written.")) return;
+    if (decision === "undo_fulfillment" && !window.confirm("Undo the check-written confirmation and return this expense to Approved?")) return;
     void decide(row, decision);
   });
 
@@ -154,6 +156,9 @@ export function ReviewPage(handle: Handle<{ organizationId: string }>) {
             <button type="button" className={actionClass} disabled={busy.has(row.id)} mix={act(row, "mark_check_written")}>
               {row.status.kind === "pending" ? "Approve and mark check written" : "Mark check written"}
             </button>
+          )}
+          {row.canUndoFulfillment && (
+            <button type="button" className={actionClass} disabled={busy.has(row.id)} mix={act(row, "undo_fulfillment")}>Undo check written</button>
           )}
           {row.canApprove && row.status.kind === "approved" && (
             <button type="button" className={actionClass} disabled={busy.has(row.id)} mix={act(row, "revoke_approval")}>Revoke approval</button>

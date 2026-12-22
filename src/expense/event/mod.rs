@@ -13,7 +13,9 @@ use disintegrate::Event;
 
 #[derive(Clone, Debug, PartialEq, Eq, Event)]
 #[stream(DepartmentEvent, [DepartmentCreated, DepartmentApproverAssigned, DepartmentApproverRemoved])]
-#[stream(ExpenseLifecycleEvent, [ExpenseSubmitted, ExpenseWithdrawn, ExpenseApproved, ExpenseRejected, ExpenseApprovalRevoked, ExpenseFulfilled])]
+#[stream(ExpenseLifecycleEvent, [ExpenseSubmitted, ExpenseWithdrawn, ExpenseApproved, ExpenseRejected, ExpenseApprovalRevoked, ExpenseFulfilled, ExpenseFulfillmentUndone])]
+#[stream(TreasuryEvent, [TreasuryAccessGranted, TreasuryAccessRemoved])]
+#[stream(ExpenseSettingsEvent, [DepartmentCreated, DepartmentApproverAssigned, DepartmentApproverRemoved, TreasuryAccessGranted, TreasuryAccessRemoved])]
 pub enum ExpenseEvent {
     DepartmentCreated {
         #[id]
@@ -103,6 +105,32 @@ pub enum ExpenseEvent {
         expense_id: ExpenseId,
         #[id]
         requester_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+    ExpenseFulfillmentUndone {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        expense_id: ExpenseId,
+        #[id]
+        requester_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+    TreasuryAccessGranted {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        user_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+    TreasuryAccessRemoved {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        user_id: UserId,
         authority: Authority,
         timestamp: Timestamp,
     },
@@ -287,6 +315,47 @@ impl From<ExpenseEvent> for StoredExpenseEvent {
                     requester_id: requester_id.to_string(),
                 }),
             ),
+            ExpenseEvent::ExpenseFulfillmentUndone {
+                organization_id,
+                expense_id,
+                requester_id,
+                authority,
+                timestamp,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::ExpenseFulfillmentUndone(ExpenseOwner {
+                    expense_id: expense_id.to_string(),
+                    requester_id: requester_id.to_string(),
+                }),
+            ),
+            ExpenseEvent::TreasuryAccessGranted {
+                organization_id,
+                user_id,
+                authority,
+                timestamp,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::TreasuryAccessGranted(stored_expense_event::TreasuryMember {
+                    user_id: user_id.to_string(),
+                }),
+            ),
+            ExpenseEvent::TreasuryAccessRemoved {
+                organization_id,
+                user_id,
+                authority,
+                timestamp,
+            } => (
+                organization_id,
+                authority,
+                timestamp,
+                Payload::TreasuryAccessRemoved(stored_expense_event::TreasuryMember {
+                    user_id: user_id.to_string(),
+                }),
+            ),
         };
         Self {
             organization_id: organization_id.to_string(),
@@ -392,6 +461,25 @@ impl TryFrom<StoredExpenseEvent> for ExpenseEvent {
                 timestamp,
                 expense_id: payload.expense_id.parse()?,
                 requester_id: payload.requester_id.parse()?,
+            },
+            Payload::ExpenseFulfillmentUndone(payload) => Self::ExpenseFulfillmentUndone {
+                organization_id,
+                authority,
+                timestamp,
+                expense_id: payload.expense_id.parse()?,
+                requester_id: payload.requester_id.parse()?,
+            },
+            Payload::TreasuryAccessGranted(payload) => Self::TreasuryAccessGranted {
+                organization_id,
+                authority,
+                timestamp,
+                user_id: payload.user_id.parse()?,
+            },
+            Payload::TreasuryAccessRemoved(payload) => Self::TreasuryAccessRemoved {
+                organization_id,
+                authority,
+                timestamp,
+                user_id: payload.user_id.parse()?,
             },
         })
     }

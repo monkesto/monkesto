@@ -76,16 +76,17 @@ pub(super) async fn eligible_departments(
 #[derive(Default, PartialEq, Eq)]
 struct QueueAccess {
     admin: bool,
+    treasury: bool,
     departments: HashSet<DepartmentId>,
 }
 
 impl QueueAccess {
     fn has_access(&self) -> bool {
-        self.admin || !self.departments.is_empty()
+        self.treasury || !self.departments.is_empty()
     }
 
     fn can_view(&self, department: DepartmentId) -> bool {
-        self.admin || self.departments.contains(&department)
+        self.treasury || self.departments.contains(&department)
     }
 }
 
@@ -98,17 +99,18 @@ async fn queue_access(
         .organization_service
         .membership(organization, user)
         .await?;
-    let departments = if super::current_member(role) {
-        state
-            .expense_store
-            .organization(organization)
-            .approver_departments(user)
-            .await?
+    let store = state.expense_store.organization(organization);
+    let current_member = super::current_member(role);
+    let admin = super::admin_access(organization, role).is_some();
+    let treasury = current_member && store.has_treasury_assignment(user).await?;
+    let departments = if current_member {
+        store.approver_departments(user).await?
     } else {
         HashSet::new()
     };
     Ok(QueueAccess {
-        admin: super::admin_access(organization, role).is_some(),
+        admin,
+        treasury,
         departments,
     })
 }
@@ -190,6 +192,7 @@ async fn decide(
         }
         "revoke_approval" => ReviewDecision::RevokeApproval,
         "mark_check_written" => ReviewDecision::MarkCheckWritten,
+        "undo_fulfillment" => ReviewDecision::UndoFulfillment,
         _ => return Err((StatusCode::BAD_REQUEST, "Invalid expense decision.")),
     };
     let access = queue_access(&state, org, user.id)
@@ -203,8 +206,9 @@ async fn decide(
         .contains(&request.submission.department_id);
     let permitted = match decision {
         ReviewDecision::MarkCheckWritten => {
-            access.admin && (request.status != RequestStatus::Pending || can_approve)
+            access.treasury && (request.status != RequestStatus::Pending || can_approve)
         }
+        ReviewDecision::UndoFulfillment => access.admin && access.treasury,
         _ => can_approve,
     };
     if !permitted {
@@ -215,7 +219,9 @@ async fn decide(
     }
     if matches!(
         decision,
-        ReviewDecision::RevokeApproval | ReviewDecision::MarkCheckWritten
+        ReviewDecision::RevokeApproval
+            | ReviewDecision::MarkCheckWritten
+            | ReviewDecision::UndoFulfillment
     ) && form.version.is_none()
     {
         return Err((
@@ -309,6 +315,7 @@ struct ReviewRow<'a> {
     version: String,
     can_approve: bool,
     can_mark_check_written: bool,
+    can_undo_fulfillment: bool,
 }
 
 async fn events(
@@ -391,7 +398,8 @@ async fn events(
                             status: &request.status,
                             version: request.version.to_string(),
                             can_approve,
-                            can_mark_check_written: access.admin && (request.status == RequestStatus::Approved || (request.status == RequestStatus::Pending && can_approve)),
+                            can_mark_check_written: access.treasury && (request.status == RequestStatus::Approved || (request.status == RequestStatus::Pending && can_approve)),
+                            can_undo_fulfillment: access.admin && access.treasury && request.status == RequestStatus::Fulfilled,
                         }
                     }).collect::<Vec<_>>();
                 rows.sort_by(|a, b| {

@@ -22,6 +22,13 @@ message StoredExpenseEvent {
     Rejected expense_rejected = 12;
     ExpenseOwner expense_approval_revoked = 13;
     ExpenseOwner expense_fulfilled = 14;
+    ExpenseOwner expense_fulfillment_undone = 15;
+    TreasuryMember treasury_access_granted = 16;
+    TreasuryMember treasury_access_removed = 17;
+  }
+
+  message TreasuryMember {
+    required string user_id = 1;
   }
 
   message Department {

@@ -34,6 +34,10 @@ pub(crate) fn router(shutdown: CancellationToken, site_root: &str) -> Router<App
             "/expense/{organization_id}/department/{department_id}/approver",
             post(commands::set_department_approver),
         )
+        .route(
+            "/expense/{organization_id}/department/treasury-access",
+            post(commands::set_treasury_access),
+        )
         .merge(view::router(site_root))
 }
 

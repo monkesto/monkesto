@@ -139,6 +139,14 @@ async fn form_context(
         Default::default()
     };
     let can_manage_departments = super::admin_access(id, role).is_some();
+    let can_review = !approver_departments.is_empty()
+        || (super::current_member(role)
+            && state
+                .expense_store
+                .organization(id)
+                .has_treasury_assignment(user.id)
+                .await
+                .map_err(super::review::server_error)?);
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(FormContext {
@@ -152,7 +160,7 @@ async fn form_context(
                 })
                 .collect(),
             can_manage_departments,
-            can_review: can_manage_departments || !approver_departments.is_empty(),
+            can_review,
         }),
     ))
 }
@@ -467,6 +475,9 @@ async fn events(
                             }
                             ExpenseLifecycleEvent::ExpenseFulfilled { expense_id, .. } => {
                                 yield Event::default().event("ExpenseFulfilled").json_data(serde_json::json!({ "id": expense_id.to_string() }))?;
+                            }
+                            ExpenseLifecycleEvent::ExpenseFulfillmentUndone { expense_id, .. } => {
+                                yield Event::default().event("ExpenseFulfillmentUndone").json_data(serde_json::json!({ "id": expense_id.to_string() }))?;
                             }
                             ExpenseLifecycleEvent::ExpenseSubmitted { expense_id, timestamp, submission, .. } => {
                                 if !departments.contains_key(&submission.department_id) {
