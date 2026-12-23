@@ -1,47 +1,77 @@
-function signin() {
-    const challengeDataElement = document.getElementById('challenge-data');
-    if (!challengeDataElement) {
-        document.getElementById('flash_message').innerHTML = 'No challenge data available. Please refresh the page.';
-        return;
-    }
+let nextChallenge;
 
-    let credentialRequestOptions;
+async function signin(button) {
+    const flash = document.getElementById('flash_message');
+    const form = document.getElementById('auth-form');
+    button.disabled = true;
+    flash.textContent = '';
+
     try {
-        credentialRequestOptions = JSON.parse(challengeDataElement.textContent);
-    } catch (error) {
-        console.error('Failed to parse challenge data:', error);
-        document.getElementById('flash_message').innerHTML = 'Invalid challenge data. Please refresh the page.';
-        return;
-    }
+        const challengeData = document.getElementById('challenge-data');
+        const challenge = nextChallenge === undefined
+            ? JSON.parse(challengeData?.textContent ?? 'null')
+            : nextChallenge;
+        if (!challenge) {
+            flash.textContent = 'No sign-in challenge is available. Refresh the page to try again.';
+            return;
+        }
 
-    // Convert base64url strings to Uint8Arrays
-    credentialRequestOptions.publicKey.challenge = Base64.toUint8Array(
-        credentialRequestOptions.publicKey.challenge
-    );
-    credentialRequestOptions.publicKey.allowCredentials?.forEach(function(listItem) {
-        listItem.id = Base64.toUint8Array(listItem.id);
-    });
+        const publicKey = {
+            ...challenge.publicKey,
+            challenge: Base64.toUint8Array(challenge.publicKey.challenge),
+            allowCredentials: challenge.publicKey.allowCredentials?.map(credential => ({
+                ...credential,
+                id: Base64.toUint8Array(credential.id)
+            }))
+        };
 
-    navigator.credentials.get({
-        publicKey: credentialRequestOptions.publicKey
-    }).then(function(assertion) {
-        // Convert response to base64url and submit via form
-        const credentialData = {
+        let assertion;
+        try {
+            assertion = await navigator.credentials.get({ publicKey });
+        } catch (error) {
+            flash.textContent = 'Authentication failed: ' + error.message;
+            return;
+        }
+
+        const encode = buffer => Base64.fromUint8Array(new Uint8Array(buffer), true);
+        const credential = {
             id: assertion.id,
-            rawId: Base64.fromUint8Array(new Uint8Array(assertion.rawId), true),
+            rawId: encode(assertion.rawId),
             type: assertion.type,
             response: {
-                authenticatorData: Base64.fromUint8Array(new Uint8Array(assertion.response.authenticatorData), true),
-                clientDataJSON: Base64.fromUint8Array(new Uint8Array(assertion.response.clientDataJSON), true),
-                signature: Base64.fromUint8Array(new Uint8Array(assertion.response.signature), true),
-                userHandle: Base64.fromUint8Array(new Uint8Array(assertion.response.userHandle), true)
+                authenticatorData: encode(assertion.response.authenticatorData),
+                clientDataJSON: encode(assertion.response.clientDataJSON),
+                signature: encode(assertion.response.signature),
+                userHandle: assertion.response.userHandle === null ? null : encode(assertion.response.userHandle)
             }
         };
 
-        document.getElementById('credential-field').value = JSON.stringify(credentialData);
-        document.getElementById('auth-form').submit();
-    }).catch(function(error) {
-        console.error('Authentication error:', error);
-        document.getElementById('flash_message').innerHTML = 'Authentication failed: ' + error.message;
-    });
+        const body = new URLSearchParams(new FormData(form));
+        body.set('credential', JSON.stringify(credential));
+        const response = await fetch(form.action, {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+            body
+        });
+
+        // Older server instances may still return a redirect during rollout.
+        if (response.redirected && response.ok) {
+            window.location.assign(response.url);
+            return;
+        }
+
+        const result = await response.json();
+        if (!response.ok) {
+            nextChallenge = result.challenge ?? null;
+            flash.textContent = result.message;
+            return;
+        }
+
+        window.location.assign(result.next);
+    } catch (error) {
+        console.error('Sign-in request failed:', error);
+        flash.textContent = 'Couldn’t complete sign-in. Refresh the page to try again.';
+    } finally {
+        button.disabled = false;
+    }
 }

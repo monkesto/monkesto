@@ -3,10 +3,11 @@ use super::{AuthSession, AuthnService, UserId};
 use crate::authn::error::{AuthnError, UserError};
 use crate::authn::passkey::PasskeyError;
 use crate::theme::theme_with_head;
+use axum::Json;
 use axum::extract::Extension;
 use axum::extract::Form;
 use axum::extract::Query;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum_login::AuthnBackend;
 use maud::html;
@@ -18,6 +19,7 @@ use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 use webauthn_rs::prelude::PasskeyAuthentication;
 use webauthn_rs::prelude::PublicKeyCredential;
+use webauthn_rs::prelude::RequestChallengeResponse;
 use webauthn_rs::prelude::Webauthn;
 
 #[derive(Deserialize)]
@@ -26,6 +28,28 @@ pub struct SigninQuery {
 }
 static DEV_LOGINS: LazyLock<bool> =
     LazyLock::new(|| env::var("DEV_LOGINS").is_ok_and(|val| val.to_lowercase() == "true"));
+
+async fn start_passkey_signin(
+    webauthn: &Webauthn,
+    authn_service: &AuthnService,
+    session: &tower_sessions::Session,
+) -> Option<RequestChallengeResponse> {
+    let passkeys: Vec<_> = authn_service
+        .get_all_credentials()
+        .await
+        .ok()?
+        .into_iter()
+        .map(|passkey| passkey.0)
+        .collect();
+    let (mut challenge, auth_state) = webauthn.start_passkey_authentication(&passkeys).ok()?;
+    // Let the browser offer discoverable credentials. The server keeps its own allow list.
+    challenge.public_key.allow_credentials.clear();
+    session
+        .insert("identifierless_auth_state", auth_state)
+        .await
+        .ok()?;
+    Some(challenge)
+}
 
 pub async fn signin_get(
     Extension(webauthn): Extension<Arc<Webauthn>>,
@@ -38,28 +62,9 @@ pub async fn signin_get(
     let session = auth_session.session;
     _ = session.remove_value("identifierless_auth_state").await;
 
-    let challenge_data = if let Ok(wrapped_credentials) = authn_service.get_all_credentials().await
-    {
-        let all_credentials: Vec<webauthn_rs::prelude::Passkey> =
-            wrapped_credentials.into_iter().map(|cred| cred.0).collect();
-
-        match webauthn.start_passkey_authentication(all_credentials.as_slice()) {
-            Ok((mut rcr, auth_state)) => {
-                // clearing the allow credentials allows for identifier-less login
-                rcr.public_key.allow_credentials.clear();
-                match session
-                    .insert("identifierless_auth_state", auth_state)
-                    .await
-                {
-                    Ok(_) => serde_json::to_string(&rcr).ok(),
-                    Err(_) => None,
-                }
-            }
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
+    let challenge_data = start_passkey_signin(&webauthn, &authn_service, &session)
+        .await
+        .and_then(|challenge| serde_json::to_string(&challenge).ok());
 
     let dev_users = authn_service.get_dev_users().await;
 
@@ -99,16 +104,14 @@ pub async fn signin_get(
                         div class="space-y-6" {
                             div {
                                 button
-                                onclick="signin()"
+                                onclick="signin(this)"
                                 class="flex w-full justify-center rounded-md bg-indigo-600 px-3 py-1.5 text-sm/6 font-semibold text-white shadow-xs hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 dark:bg-indigo-500 dark:shadow-none dark:hover:bg-indigo-400 dark:focus-visible:outline-indigo-500" {
                                     "Sign in with Passkey"
                                 }
                             }
                         }
 
-                        // Hidden form for credential submission
                         form id="auth-form" method="POST" action="signin" style="display: none;" {
-                            input type="hidden" id="credential-field" name="credential" value="";
                             @if let Some(next) = query.next.clone() {
                                 input type="hidden" name="next" value=(next);
                             }
@@ -125,7 +128,7 @@ pub async fn signin_get(
                         }
 
                         div class="mt-6" {
-                            p id="flash_message" class="text-center text-sm/6 text-gray-500 dark:text-gray-400" {}
+                            p id="flash_message" role="status" class="text-center text-sm/6 text-gray-500 dark:text-gray-400" {}
                         }
 
                         @if *DEV_LOGINS {
@@ -181,10 +184,31 @@ fn signin_failure(next: &str, message: &str) -> Response {
         .into_response()
 }
 
+async fn passkey_failure(
+    wants_json: bool,
+    next: &str,
+    message: &str,
+    webauthn: &Webauthn,
+    authn_service: &AuthnService,
+    session: &tower_sessions::Session,
+) -> Response {
+    if !wants_json {
+        return signin_failure(next, message);
+    }
+    let challenge = start_passkey_signin(webauthn, authn_service, session).await;
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "message": message, "challenge": challenge })),
+    )
+        .into_response()
+}
+
 pub async fn signin_post(
     Extension(webauthn): Extension<Arc<Webauthn>>,
     Extension(authn_service): Extension<AuthnService>,
     mut auth_session: AuthSession,
+    headers: HeaderMap,
     form: Form<HashMap<String, String>>,
 ) -> Result<impl IntoResponse, AuthnError> {
     let next = form.get("next").cloned();
@@ -212,15 +236,25 @@ pub async fn signin_post(
         serde_json::from_str(credential_json).map_err(UserError::from)?;
 
     let session = &auth_session.session;
+    let wants_json = headers
+        .get(header::ACCEPT)
+        .is_some_and(|value| value == "application/json");
+    let failure = |message| {
+        passkey_failure(
+            wants_json,
+            redirect_to,
+            message,
+            &webauthn,
+            &authn_service,
+            session,
+        )
+    };
     let Some(auth_state) = session
         .get::<PasskeyAuthentication>("identifierless_auth_state")
         .await
         .map_err(UserError::from)?
     else {
-        return Ok(signin_failure(
-            redirect_to,
-            "This sign-in attempt has expired.",
-        ));
+        return Ok(failure("This sign-in attempt has expired. Try again.").await);
     };
 
     _ = session.remove_value("identifierless_auth_state").await;
@@ -230,7 +264,7 @@ pub async fn signin_post(
         Ok(result) => result,
         Err(error) => {
             crate::tracing::warn!(%error, "Passkey sign-in failed");
-            return Ok(signin_failure(redirect_to, PASSKEY_REJECTED));
+            return Ok(failure(PASSKEY_REJECTED).await);
         }
     };
 
@@ -239,7 +273,7 @@ pub async fn signin_post(
         .await?
     else {
         crate::tracing::warn!(error = %UserError::CredentialNotFound, "Passkey sign-in failed");
-        return Ok(signin_failure(redirect_to, PASSKEY_REJECTED));
+        return Ok(failure(PASSKEY_REJECTED).await);
     };
 
     let user = authn_service
@@ -249,6 +283,13 @@ pub async fn signin_post(
 
     auth_session.login(&user).await.map_err(UserError::from)?;
 
+    if wants_json {
+        return Ok((
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "next": redirect_to })),
+        )
+            .into_response());
+    }
     Ok(Redirect::to(redirect_to).into_response())
 }
 
