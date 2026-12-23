@@ -34,7 +34,7 @@ impl MemberState {
 impl StateMutate for MemberState {
     fn mutate(&mut self, event: Self::Event) {
         match event {
-            MemberEvent::MemberAdded { role, .. } => {
+            MemberEvent::MemberAdded { role, .. } | MemberEvent::MemberRoleChanged { role, .. } => {
                 self.role = Some(role);
             }
             MemberEvent::MemberRemoved { .. } => {
@@ -205,6 +205,9 @@ impl OrganizationService {
                         roles.clear();
                     }
                     OrganizationEvent::MemberAdded {
+                        member_id, role, ..
+                    }
+                    | OrganizationEvent::MemberRoleChanged {
                         member_id, role, ..
                     } if active => {
                         roles.insert(member_id, role);

@@ -52,6 +52,12 @@ impl Discovery {
                     member_id,
                     role,
                     ..
+                }
+                | OrganizationEvent::MemberRoleChanged {
+                    organization_id,
+                    member_id,
+                    role,
+                    ..
                 } if *member_id == user => {
                     state.roles.insert(*organization_id, *role);
                     state.revision = *id;
@@ -82,6 +88,11 @@ impl Discovery {
                 organization_id, ..
             } => self.eligible(*organization_id),
             OrganizationEvent::MemberAdded {
+                organization_id,
+                member_id,
+                ..
+            }
+            | OrganizationEvent::MemberRoleChanged {
                 organization_id,
                 member_id,
                 ..

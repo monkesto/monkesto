@@ -35,7 +35,7 @@ export function ExpenseApp(handle: Handle) {
       status = "Your session ended. Sign in to continue.";
       handle.update();
     });
-    for (const kind of ["Created", "Deleted", "MemberAdded", "MemberRemoved"]) {
+    for (const kind of ["Created", "Deleted", "MemberAdded", "MemberRemoved", "MemberRoleChanged"]) {
       feed.addEventListener(kind, raw => {
         try {
           const event = fromJsonString(OrganizationEventSchema, (raw as MessageEvent<string>).data);

@@ -19,8 +19,9 @@ use disintegrate::Event;
 
 #[derive(Clone, Debug, PartialEq, Eq, Event)]
 #[stream(OrgEvent, [Created, Deleted])]
+#[stream(OwnershipEvent, [OwnerAdded, OwnerRemoved])]
 #[stream(InvitationEvent, [UserInvitedById, UserInvitedByEmail, InvitationAccepted, InvitationRevoked])]
-#[stream(MemberEvent, [MemberAdded, MemberRemoved])]
+#[stream(MemberEvent, [MemberAdded, MemberRemoved, MemberRoleChanged])]
 #[stream(JoinCodeEvent, [JoinCodePublished, JoinCodeUnpublished])]
 pub enum OrganizationEvent {
     Created {
@@ -97,6 +98,31 @@ pub enum OrganizationEvent {
         organization_id: OrganizationId,
         #[id]
         member_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+    OwnerAdded {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        owner_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+    OwnerRemoved {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        owner_id: UserId,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+    MemberRoleChanged {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        member_id: UserId,
+        role: MembershipRole,
         authority: Authority,
         timestamp: Timestamp,
     },
@@ -240,6 +266,47 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
 
                 (payload, authority, timestamp)
             }
+            OrganizationEvent::OwnerAdded {
+                organization_id,
+                owner_id,
+                authority,
+                timestamp,
+            } => (
+                PayloadKind::OwnerAdded(stored_organization_event::OwnerAdded {
+                    organization_id: organization_id.into(),
+                    owner_id: owner_id.into(),
+                }),
+                authority,
+                timestamp,
+            ),
+            OrganizationEvent::OwnerRemoved {
+                organization_id,
+                owner_id,
+                authority,
+                timestamp,
+            } => (
+                PayloadKind::OwnerRemoved(stored_organization_event::OwnerRemoved {
+                    organization_id: organization_id.into(),
+                    owner_id: owner_id.into(),
+                }),
+                authority,
+                timestamp,
+            ),
+            OrganizationEvent::MemberRoleChanged {
+                organization_id,
+                member_id,
+                role,
+                authority,
+                timestamp,
+            } => (
+                PayloadKind::MemberRoleChanged(stored_organization_event::MemberRoleChanged {
+                    organization_id: organization_id.into(),
+                    member_id: member_id.into(),
+                    role: stored_role(role) as i32,
+                }),
+                authority,
+                timestamp,
+            ),
             OrganizationEvent::JoinCodePublished {
                 organization_id,
                 join_code_id,
@@ -333,6 +400,25 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
             PayloadKind::MemberRemoved(ev) => OrganizationEvent::MemberRemoved {
                 organization_id: ev.organization_id.try_into()?,
                 member_id: ev.member_id.try_into()?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::OwnerAdded(ev) => OrganizationEvent::OwnerAdded {
+                organization_id: ev.organization_id.try_into()?,
+                owner_id: ev.owner_id.try_into()?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::OwnerRemoved(ev) => OrganizationEvent::OwnerRemoved {
+                organization_id: ev.organization_id.try_into()?,
+                owner_id: ev.owner_id.try_into()?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::MemberRoleChanged(ev) => OrganizationEvent::MemberRoleChanged {
+                organization_id: ev.organization_id.try_into()?,
+                member_id: ev.member_id.try_into()?,
+                role: membership_role(ev.role)?,
                 authority,
                 timestamp,
             },

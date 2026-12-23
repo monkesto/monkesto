@@ -119,6 +119,47 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
             authority,
             timestamp,
         ),
+        OwnerAdded {
+            owner_id,
+            authority,
+            timestamp,
+            ..
+        } => (
+            "OwnerAdded",
+            Change::OwnerAdded(wire::Owner {
+                owner_id: owner_id.to_string(),
+            }),
+            authority,
+            timestamp,
+        ),
+        OwnerRemoved {
+            owner_id,
+            authority,
+            timestamp,
+            ..
+        } => (
+            "OwnerRemoved",
+            Change::OwnerRemoved(wire::Owner {
+                owner_id: owner_id.to_string(),
+            }),
+            authority,
+            timestamp,
+        ),
+        MemberRoleChanged {
+            member_id,
+            role,
+            authority,
+            timestamp,
+            ..
+        } => (
+            "MemberRoleChanged",
+            Change::MemberRoleChanged(wire::MemberRoleChanged {
+                member_id: member_id.to_string(),
+                role: role.as_str().to_owned(),
+            }),
+            authority,
+            timestamp,
+        ),
         JoinCodePublished {
             join_code_id,
             authority,

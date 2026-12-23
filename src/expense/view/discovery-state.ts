@@ -6,7 +6,8 @@ export type Organization = { id: string; name: string; role?: string };
 export function applyOrganizationEvent(organizations: Map<string, Organization>, event: OrganizationEvent): void {
   switch (event.change.case) {
     case "created": organizations.set(event.organizationId, { id: event.organizationId, name: event.change.value.name }); break;
-    case "memberAdded": {
+    case "memberAdded":
+    case "memberRoleChanged": {
       const org = organizations.get(event.organizationId);
       if (!org) throw new Error("Incomplete organization history");
       org.role = event.change.value.role; break;

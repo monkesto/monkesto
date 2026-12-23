@@ -6,8 +6,8 @@ type Session = { userId: string; email: string; globalAdmin: boolean; access: st
 type Invitation = { id: string; recipient: string; role: string; mine: boolean };
 type Member = { id: string; email: string; role: string };
 type JoinCode = { id: string; issuedAt: string; path: string };
-type Organization = { id: string; name: string; members: Map<string, Member>; invitations: Map<string, Invitation>; joinCodes: Map<string, JoinCode> };
-const eventNames = ["Created", "Deleted", "UserInvitedById", "UserInvitedByEmail", "InvitationAccepted", "InvitationRevoked", "MemberAdded", "MemberRemoved", "JoinCodePublished", "JoinCodeUnpublished"];
+type Organization = { id: string; name: string; members: Map<string, Member>; owners: Set<string>; invitations: Map<string, Invitation>; joinCodes: Map<string, JoinCode> };
+const eventNames = ["Created", "Deleted", "UserInvitedById", "UserInvitedByEmail", "InvitationAccepted", "InvitationRevoked", "MemberAdded", "MemberRemoved", "MemberRoleChanged", "OwnerAdded", "OwnerRemoved", "JoinCodePublished", "JoinCodeUnpublished"];
 const inputClass = "w-full rounded-md border border-gray-300 bg-transparent px-3 py-2 dark:border-gray-600";
 const buttonClass = "rounded-md bg-indigo-600 px-4 py-2 text-white disabled:opacity-50";
 
@@ -27,7 +27,7 @@ export function OrganizationsPage(handle: Handle) {
   function clear() { organizations.clear(); lastId = 0n; ready = false; }
   function apply(event: OrganizationEvent) {
     const id = event.organizationId;
-    if (event.change.case === "created") organizations.set(id, { id, name: event.change.value.name, members: new Map(), invitations: new Map(), joinCodes: new Map() });
+    if (event.change.case === "created") organizations.set(id, { id, name: event.change.value.name, members: new Map(), owners: new Set(), invitations: new Map(), joinCodes: new Map() });
     else if (event.change.case === "deleted") organizations.delete(id);
     else {
       const org = organizations.get(id);
@@ -35,6 +35,13 @@ export function OrganizationsPage(handle: Handle) {
       const change = event.change;
       switch (change.case) {
         case "memberAdded": org.members.set(change.value.memberId, { id: change.value.memberId, email: change.value.email, role: change.value.role }); break;
+        case "memberRoleChanged": {
+          const member = org.members.get(change.value.memberId);
+          if (member) member.role = change.value.role;
+          break;
+        }
+        case "ownerAdded": org.owners.add(change.value.ownerId); break;
+        case "ownerRemoved": org.owners.delete(change.value.ownerId); break;
         case "memberRemoved": org.members.delete(change.value.memberId); break;
         case "userInvitedById": org.invitations.set(change.value.inviteId, { id: change.value.inviteId, recipient: change.value.inviteeId, role: change.value.role, mine: change.value.inviteeId === session?.userId }); break;
         case "userInvitedByEmail": org.invitations.set(change.value.inviteId, { id: change.value.inviteId, recipient: change.value.inviteeEmail, role: change.value.role, mine: change.value.inviteeEmail === session?.email }); break;
@@ -140,6 +147,11 @@ export function OrganizationsPage(handle: Handle) {
   return () => {
     const org = organizations.get(selected);
     const myRole = org?.members.get(session?.userId || "")?.role;
+    const isOwner = org?.owners.has(session?.userId || "") ?? false;
+    const canAddOwners = isOwner || session?.globalAdmin === true;
+    const eligibleOwners = org ? [...org.members.values()].filter(member =>
+      (member.role === "member" || member.role === "admin") && !org.owners.has(member.id)
+    ) : [];
     const canManage = myRole === "admin" || session?.globalAdmin === true;
     const ordered = [...organizations.values()].sort((a, b) => a.name.localeCompare(b.name));
     return (
@@ -175,7 +187,46 @@ export function OrganizationsPage(handle: Handle) {
               {org && <>
                 <section className="space-y-2"><h2 className="text-2xl font-semibold">{org.name}</h2>{myRole ? <p>{`Your role: ${myRole}`}</p> : !session.globalAdmin && <p>You’re invited to join this organization.</p>}</section>
                 {[...org.invitations.values()].filter(invite => invite.mine).map(invite => <section key={invite.id} className="space-y-3 rounded-lg border border-indigo-300 p-5"><h3 className="text-lg font-semibold">Your invitation</h3><p>You’re invited as {invite.role === "admin" ? "an admin" : "a member"}.</p><form action="/organization/invitations/accept" method="post" mix={submit} data-success="Invitation accepted."><input type="hidden" name="organization_id" value={org.id} /><input type="hidden" name="invite_id" value={invite.id} /><button className={buttonClass} disabled={busy}>Accept invitation</button></form></section>)}
-                {(myRole || session.globalAdmin) && <section className="space-y-3"><h3 className="text-lg font-semibold">{canManage || session.globalAdmin ? "Members" : "Your membership"}</h3><ul className="divide-y divide-gray-200 dark:divide-gray-700">{[...org.members.values()].map(member => <li key={member.id} className="flex justify-between gap-4 py-3"><span>{member.email || member.id}{member.id === session?.userId ? " (you)" : ""}</span><span className="capitalize">{member.role}</span></li>)}</ul>{org.members.size === 0 && <p>No members yet.</p>}</section>}
+                {(myRole || isOwner || session.globalAdmin) && <section className="space-y-3"><h3 className="text-lg font-semibold">{canManage || isOwner ? "Members" : "Your membership"}</h3><ul className="divide-y divide-gray-200 dark:divide-gray-700">{[...org.members.values()].map(member => <li key={member.id} className="flex justify-between gap-4 py-3"><span>{member.email || member.id}{member.id === session?.userId ? " (you)" : ""}</span><span className="capitalize">{member.role}</span></li>)}</ul>{org.members.size === 0 && <p>No members yet.</p>}</section>}
+                {(canManage || isOwner) && <section className="space-y-3">
+                  <h3 className="text-lg font-semibold">Owners</h3>
+                  {org.owners.size === 0 && <p>No owners yet.</p>}
+                  {org.owners.size > 0 && <ul className="space-y-2">
+                    {[...org.owners].map(ownerId => <li key={ownerId} className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{org.members.get(ownerId)?.email || ownerId}{ownerId === session?.userId ? " (you)" : ""}</span>
+                      {isOwner && org.owners.size > 1 && <form action={`/organization/${org.id}/owners`} method="post" mix={submit} data-success="Owner removed.">
+                        <input type="hidden" name="owner_id" value={ownerId} />
+                        <input type="hidden" name="action" value="remove" />
+                        <button type="submit" className="text-sm text-red-600 disabled:opacity-50" disabled={busy}>Remove owner</button>
+                      </form>}
+                    </li>)}
+                  </ul>}
+                  {canAddOwners && eligibleOwners.length > 0 && <form action={`/organization/${org.id}/owners`} method="post" mix={submit} data-success="Owner added." data-reset="true" className="space-y-2">
+                    <input type="hidden" name="action" value="add" />
+                    <label className="block space-y-1">
+                      <span>Organization member</span>
+                      <select name="owner_id" className={inputClass} required>
+                        <option value="">Choose a member</option>
+                        {eligibleOwners.map(member => <option key={member.id} value={member.id}>{member.email || member.id}</option>)}
+                      </select>
+                    </label>
+                    <button type="submit" className={buttonClass} disabled={busy}>Add owner</button>
+                  </form>}
+                  {canAddOwners && eligibleOwners.length === 0 && <p>No other active members are available.</p>}
+                </section>}
+                {isOwner && (myRole === "member" || myRole === "admin") && <section className="space-y-3">
+                  <h3 className="text-lg font-semibold">Your organization role</h3>
+                  <form key={myRole} action={`/organization/${org.id}/own-role`} method="post" mix={submit} data-success="Your role was updated." className="space-y-2">
+                    <label className="block space-y-1">
+                      <span>Role</span>
+                      <select name="role" className={inputClass}>
+                        <option value="member" selected={myRole === "member"}>Member</option>
+                        <option value="admin" selected={myRole === "admin"}>Admin</option>
+                      </select>
+                    </label>
+                    <button type="submit" className={buttonClass} disabled={busy}>Update my role</button>
+                  </form>
+                </section>}
                 {canManage && <section className="space-y-4"><h3 className="text-lg font-semibold">Invite someone</h3><form action="/inviteorgmember" method="post" mix={submit} data-success="Invitation sent." data-reset="true" className="space-y-4"><input type="hidden" name="organization_id" value={org.id} /><label className="block space-y-1"><span>Email</span><input className={inputClass} name="invitee_email" type="email" required /></label><label className="block space-y-1"><span>Role</span><select className={inputClass} name="role"><option value="member">Member</option><option value="admin">Admin</option></select></label><button className={buttonClass} disabled={busy}>Send invitation</button></form></section>}
                 {canManage && <section className="space-y-3">
                   <h3 className="text-lg font-semibold">Membership request links</h3>

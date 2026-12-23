@@ -46,6 +46,7 @@ pub mod invitation;
 mod join_code;
 mod join_web;
 mod member;
+mod ownership;
 mod view;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -94,6 +95,14 @@ pub(super) fn router(
             "/organization/invitations/revoke",
             post(commands::revoke_invitation),
         )
+        .route(
+            "/organization/{organization_id}/owners",
+            post(ownership::change_owner),
+        )
+        .route(
+            "/organization/{organization_id}/own-role",
+            post(ownership::assign_own_role),
+        )
         .merge(view::router(site_root))
         .layer(axum::Extension(shutdown))
         .route("/createorg", post(commands::create_organization))
@@ -128,6 +137,10 @@ pub enum OrganizationError {
     JoinCodeConflict,
     #[error("organization administration requires appropriate permissions")]
     AuthorityError(()),
+    #[error("Only active organization members can be owners.")]
+    OwnershipRequiresMembership,
+    #[error("Add another owner before removing the last owner.")]
+    LastOrganizationOwner,
     #[error("can't invite an active member")]
     ExistingMemberInvited(UserId),
     #[error("attempted to add user {expected_id} with {found_id}'s invitation ")]
@@ -175,6 +188,9 @@ impl IntoResponse for OrganizationError {
                 "Organization administration requires appropriate permissions",
             )
                 .into_response(),
+            OwnershipRequiresMembership | LastOrganizationOwner => {
+                (StatusCode::CONFLICT, self.to_string()).into_response()
+            }
             ExistingMemberInvited(_) => (
                 StatusCode::CONFLICT,
                 "The user is already a member of this organization",
@@ -434,7 +450,7 @@ impl Decision for CreateOrganization {
 }
 
 #[derive(Debug)]
-pub struct DeleteOrganization {
+struct DeleteOrganization {
     organization_id: OrganizationId,
     authority: Authority,
     timestamp: Timestamp,
@@ -442,18 +458,18 @@ pub struct DeleteOrganization {
 
 impl Decision for DeleteOrganization {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, member::MemberState);
+    type StateQuery = (OrganizationState, ownership::Owners);
     type Error = OrganizationError;
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
-            member::MemberState::for_authority(self.organization_id, self.authority),
+            ownership::Owners::new(self.organization_id),
         )
     }
 
     fn process(
         &self,
-        (org_state, actor): &Self::StateQuery,
+        (org_state, owners): &Self::StateQuery,
     ) -> Result<Vec<Self::Event>, Self::Error> {
         if !org_state.status.valid() {
             return Err(OrganizationError::OrganizationNotFound(
@@ -461,7 +477,11 @@ impl Decision for DeleteOrganization {
             ));
         }
 
-        actor.authorize_admin(self.authority)?;
+        match self.authority.actor() {
+            Actor::System => {}
+            Actor::User(id) if owners.contains(id) => {}
+            _ => return Err(OrganizationError::AuthorityError(())),
+        }
 
         Ok(vec![OrganizationEvent::Deleted {
             organization_id: self.organization_id,
@@ -561,6 +581,21 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 sqlx::query!("INSERT INTO organization_members (organization_id, member_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", organization_id as OrganizationId, member_id as UserId, role.as_str())
                     .execute(&conn).await?;
             }
+            OrganizationEvent::MemberRoleChanged {
+                organization_id,
+                member_id,
+                role,
+                ..
+            } => {
+                sqlx::query!(
+                    "UPDATE organization_members SET role = $3 WHERE organization_id = $1 AND member_id = $2",
+                    organization_id as OrganizationId,
+                    member_id as UserId,
+                    role.as_str(),
+                )
+                .execute(&conn)
+                .await?;
+            }
             OrganizationEvent::InvitationAccepted {
                 organization_id,
                 invite_id,
@@ -580,7 +615,9 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 ).execute(&conn).await?;
             }
             OrganizationEvent::JoinCodePublished { .. }
-            | OrganizationEvent::JoinCodeUnpublished { .. } => {}
+            | OrganizationEvent::JoinCodeUnpublished { .. }
+            | OrganizationEvent::OwnerAdded { .. }
+            | OrganizationEvent::OwnerRemoved { .. } => {}
         }
 
         self.current_event
@@ -611,7 +648,6 @@ pub(crate) async fn event_listener(
 #[cfg(test)]
 mod admin_tests {
     use super::*;
-    use crate::organization::member::MemberState;
 
     fn timestamp() -> Timestamp {
         Timestamp("2026-12-15T12:00:00Z".parse().unwrap())
@@ -699,7 +735,7 @@ mod admin_tests {
     }
 
     #[test]
-    fn deletion_requires_active_admin_membership() {
+    fn deletion_requires_ownership() {
         let organization_id = OrganizationId::new();
         let user_id = UserId::new();
         let decision = DeleteOrganization {
@@ -709,26 +745,23 @@ mod admin_tests {
         };
         let mut state = decision.state_query();
         state.0.status = Status::Valid;
-        for role in [None, Some(MembershipRole::Member)] {
-            state.1.role = role;
-            assert!(matches!(
-                decision.process(&state),
-                Err(OrganizationError::AuthorityError(()))
-            ));
-        }
-        state.1.role = Some(MembershipRole::Admin);
-        assert!(decision.process(&state).is_ok());
-        state.1.mutate(event::MemberEvent::MemberRemoved {
+        assert!(matches!(
+            decision.process(&state),
+            Err(OrganizationError::AuthorityError(()))
+        ));
+        state.1.mutate(event::OwnershipEvent::OwnerAdded {
             organization_id,
-            member_id: user_id,
+            owner_id: user_id,
+            authority: decision.authority,
+            timestamp: timestamp(),
+        });
+        assert!(decision.process(&state).is_ok());
+        state.1.mutate(event::OwnershipEvent::OwnerRemoved {
+            organization_id,
+            owner_id: user_id,
             authority: decision.authority,
             timestamp: timestamp(),
         });
         assert!(decision.process(&state).is_err());
-        assert!(
-            MemberState::new(organization_id, user_id)
-                .authorize_admin(Authority::Direct(Actor::Anonymous))
-                .is_err()
-        );
     }
 }

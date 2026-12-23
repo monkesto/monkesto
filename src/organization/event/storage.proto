@@ -71,6 +71,22 @@ message StoredOrganizationEvent {
     required string join_code_id = 2;
   }
 
+  message OwnerAdded {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+    required .proto.id.ident.ProtoIdent owner_id = 2;
+  }
+
+  message OwnerRemoved {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+    required .proto.id.ident.ProtoIdent owner_id = 2;
+  }
+
+  message MemberRoleChanged {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+    required .proto.id.ident.ProtoIdent member_id = 2;
+    required MembershipRole role = 3;
+  }
+
   required .monkesto.authority.Authority authority = 1;
   required .proto.time.timestamp.ProtoTimestamp timestamp = 2;
 
@@ -87,5 +103,8 @@ message StoredOrganizationEvent {
     InvitationAccepted invitation_accepted = 10;
     JoinCodePublished join_code_published = 13;
     JoinCodeUnpublished join_code_unpublished = 15;
+    OwnerAdded owner_added = 16;
+    OwnerRemoved owner_removed = 17;
+    MemberRoleChanged member_role_changed = 18;
   }
 }

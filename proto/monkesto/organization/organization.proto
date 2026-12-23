@@ -14,6 +14,8 @@ message OrganizationEvent {
   message MemberAdded { string member_id = 1; string role = 2; string email = 3; }
   message MemberRemoved { string member_id = 1; }
   message JoinCode { string join_code_id = 1; string path = 2; }
+  message Owner { string owner_id = 1; }
+  message MemberRoleChanged { string member_id = 1; string role = 2; }
   reserved 14;
   oneof change {
     Created created = 4;
@@ -26,5 +28,8 @@ message OrganizationEvent {
     MemberRemoved member_removed = 11;
     JoinCode join_code_published = 12;
     JoinCode join_code_unpublished = 13;
+    Owner owner_added = 15;
+    Owner owner_removed = 16;
+    MemberRoleChanged member_role_changed = 17;
   }
 }

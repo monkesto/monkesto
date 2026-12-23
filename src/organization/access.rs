@@ -10,6 +10,7 @@ pub(super) struct Access {
     pub revision: PgEventId,
     active: HashSet<OrganizationId>,
     memberships: HashMap<OrganizationId, MembershipRole>,
+    owns: HashSet<OrganizationId>,
     own_invites: HashSet<(OrganizationId, InviteId)>,
     pending: HashSet<(OrganizationId, InviteId)>,
     global: bool,
@@ -34,7 +35,9 @@ impl Access {
                 }
                 OrganizationEvent::Deleted { .. } => {
                     access.active.remove(&org);
+                    let owned = access.owns.remove(&org);
                     if access.memberships.contains_key(&org)
+                        || owned
                         || access.own_invites.iter().any(|(o, _)| *o == org)
                     {
                         access.revision = *id;
@@ -42,12 +45,23 @@ impl Access {
                 }
                 OrganizationEvent::MemberAdded {
                     member_id, role, ..
+                }
+                | OrganizationEvent::MemberRoleChanged {
+                    member_id, role, ..
                 } if *member_id == user => {
                     access.memberships.insert(org, *role);
                     access.revision = *id;
                 }
                 OrganizationEvent::MemberRemoved { member_id, .. } if *member_id == user => {
                     access.memberships.remove(&org);
+                    access.revision = *id;
+                }
+                OrganizationEvent::OwnerAdded { owner_id, .. } if *owner_id == user => {
+                    access.owns.insert(org);
+                    access.revision = *id;
+                }
+                OrganizationEvent::OwnerRemoved { owner_id, .. } if *owner_id == user => {
+                    access.owns.remove(&org);
                     access.revision = *id;
                 }
                 OrganizationEvent::UserInvitedById {
@@ -104,11 +118,17 @@ impl Access {
         }
         match event {
             OrganizationEvent::Created { .. } | OrganizationEvent::Deleted { .. } => {
-                role.is_some() || self.pending.iter().any(|(o, _)| *o == org)
+                role.is_some()
+                    || self.owns.contains(&org)
+                    || self.pending.iter().any(|(o, _)| *o == org)
             }
             OrganizationEvent::MemberAdded { member_id, .. }
-            | OrganizationEvent::MemberRemoved { member_id, .. } => {
-                role.is_some() && *member_id == user
+            | OrganizationEvent::MemberRemoved { member_id, .. }
+            | OrganizationEvent::MemberRoleChanged { member_id, .. } => {
+                self.owns.contains(&org) || (role.is_some() && *member_id == user)
+            }
+            OrganizationEvent::OwnerAdded { .. } | OrganizationEvent::OwnerRemoved { .. } => {
+                self.owns.contains(&org)
             }
             OrganizationEvent::UserInvitedById { invite_id, .. }
             | OrganizationEvent::UserInvitedByEmail { invite_id, .. }
@@ -146,6 +166,15 @@ pub(super) fn organization_id(event: &OrganizationEvent) -> OrganizationId {
             organization_id, ..
         }
         | OrganizationEvent::MemberRemoved {
+            organization_id, ..
+        }
+        | OrganizationEvent::OwnerAdded {
+            organization_id, ..
+        }
+        | OrganizationEvent::OwnerRemoved {
+            organization_id, ..
+        }
+        | OrganizationEvent::MemberRoleChanged {
             organization_id, ..
         }
         | OrganizationEvent::JoinCodePublished {
