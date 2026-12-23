@@ -75,7 +75,10 @@ pub(crate) static ADMINS: LazyLock<HashSet<Email>> = LazyLock::new(|| {
 });
 
 #[derive(Clone)]
-pub enum EmailService {
+pub struct EmailService(EmailDelivery);
+
+#[derive(Clone)]
+enum EmailDelivery {
     Email {
         resend_client: Resend,
         resend_email: String,
@@ -83,6 +86,24 @@ pub enum EmailService {
     },
     Log,
     None,
+    #[cfg(test)]
+    Capture {
+        site_addr: String,
+        messages: Arc<std::sync::Mutex<Vec<CapturedEmail>>>,
+    },
+}
+
+pub(crate) enum EmailBody {
+    Text(String),
+    Html(String),
+}
+
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct CapturedEmail {
+    pub recipient: String,
+    pub subject: String,
+    pub body: String,
 }
 
 impl EmailService {
@@ -92,9 +113,9 @@ impl EmailService {
         );
 
         if resend_email == "LOG" {
-            return EmailService::Log;
+            return Self(EmailDelivery::Log);
         } else if resend_email == "NONE" {
-            return EmailService::None;
+            return Self(EmailDelivery::None);
         }
 
         let api_key = env::var("RESEND_API_KEY").expect(
@@ -110,15 +131,78 @@ impl EmailService {
 
         let resend_client = Resend::new(api_key.as_str());
 
-        EmailService::Email {
+        Self(EmailDelivery::Email {
             resend_client,
             resend_email,
             site_addr,
-        }
+        })
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        !matches!(self.0, EmailDelivery::None)
     }
 
     pub fn verification_required(&self) -> bool {
-        !matches!(self, EmailService::None)
+        self.enabled()
+    }
+
+    pub(crate) async fn send(
+        &self,
+        recipient: &str,
+        subject: &str,
+        idempotency_key: Option<&str>,
+        body: impl FnOnce(&str) -> EmailBody,
+        log_delivery: impl FnOnce(),
+    ) -> resend_rs::Result<()> {
+        match &self.0 {
+            EmailDelivery::Email {
+                resend_client,
+                resend_email,
+                site_addr,
+            } => {
+                let mail = CreateEmailBaseOptions::new(resend_email, [recipient], subject);
+                let mail = match body(site_addr) {
+                    EmailBody::Text(text) => mail.with_text(&text),
+                    EmailBody::Html(html) => mail.with_html(&html),
+                };
+                let mail = match idempotency_key {
+                    Some(key) => mail.with_idempotency_key(key),
+                    None => mail.into(),
+                };
+                resend_client.emails.send(mail).await?;
+            }
+            EmailDelivery::Log => log_delivery(),
+            EmailDelivery::None => {}
+            #[cfg(test)]
+            EmailDelivery::Capture {
+                site_addr,
+                messages,
+            } => {
+                let (EmailBody::Text(body) | EmailBody::Html(body)) = body(site_addr);
+                messages.lock().unwrap().push(CapturedEmail {
+                    recipient: recipient.into(),
+                    subject: subject.into(),
+                    body,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disabled() -> Self {
+        Self(EmailDelivery::None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture(
+        site_addr: &str,
+        messages: Arc<std::sync::Mutex<Vec<CapturedEmail>>>,
+    ) -> Self {
+        Self(EmailDelivery::Capture {
+            site_addr: site_addr.into(),
+            messages,
+        })
     }
 }
 
@@ -161,6 +245,7 @@ impl AuthnService {
     pub async fn try_new(
         pool: PgPool,
         event_store: &AuthnEventStore,
+        email_service: EmailService,
     ) -> Result<Self, AuthConnectError> {
         sqlx::query!(
             r#"
@@ -216,7 +301,7 @@ impl AuthnService {
             projection_pool: pool,
             decision_maker,
             current_event: sender,
-            email_service: EmailService::new(),
+            email_service,
         })
     }
 
@@ -225,7 +310,7 @@ impl AuthnService {
         email: &Email,
         email_verifier: &EmailService,
     ) -> Result<(), UserError> {
-        if matches!(email_verifier, EmailService::None) {
+        if !email_verifier.enabled() {
             log!(
                 Level::Warn,
                 "send_user_verification_code called with no email verifier"
@@ -245,16 +330,11 @@ impl AuthnService {
             .execute(&self.projection_pool)
             .await?;
 
-        match email_verifier {
-            EmailService::Email {
-                resend_client,
-                resend_email,
-                ..
-            } => {
-                let to = [email.as_ref()];
-                let subject = "Monkesto: Your sign-in code";
-
-                let email_html = format!(
+        email_verifier.send(
+            email.as_ref(),
+            "Monkesto: Your sign-in code",
+            None,
+            |_| EmailBody::Html(format!(
                     r#"
                     <!DOCTYPE html>
                     <html>
@@ -268,19 +348,9 @@ impl AuthnService {
                     </body>
                     </html>
                     "#
-                );
-
-                let email = CreateEmailBaseOptions::new(resend_email, to, subject)
-                    .with_html(email_html.as_str());
-                resend_client.emails.send(email).await?;
-            }
-            EmailService::Log => {
-                log!(Level::Info, "verification code for {}: {}", email, code);
-            }
-            EmailService::None => {
-                // unreachable
-            }
-        }
+            )),
+            || log!(Level::Info, "verification code for {}: {}", email, code),
+        ).await?;
 
         Ok(())
     }

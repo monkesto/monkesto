@@ -219,9 +219,13 @@ async fn run() {
     let auth_event_store = AuthnEventStore::try_new(authn_pool.clone())
         .await
         .expect("failed to create an auth event store");
-    let auth_service = AuthnService::try_new(authn_pool.clone(), &auth_event_store)
-        .await
-        .expect("failed to create a projection pool");
+    let auth_service = AuthnService::try_new(
+        authn_pool.clone(),
+        &auth_event_store,
+        authn::EmailService::new(),
+    )
+    .await
+    .expect("failed to create a projection pool");
 
     tokio::spawn(auth_service.clone().purge_outdated_verification_codes());
 

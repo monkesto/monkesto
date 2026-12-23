@@ -1,5 +1,5 @@
 use crate::authn::user::UserError;
-use crate::authn::{EmailService, UserId};
+use crate::authn::{EmailBody, UserId};
 use crate::authority::Authority;
 use crate::email::Email;
 use crate::event_id::GetEventId;
@@ -19,7 +19,6 @@ use chrono::{DateTime, Duration, Utc};
 use disintegrate::{Decision, StateMutate, StateQuery};
 use disintegrate_postgres::PgEventId;
 use hmac::{Hmac, KeyInit, Mac};
-use resend_rs::types::CreateEmailBaseOptions;
 use sha2::Sha256;
 use thiserror::Error;
 
@@ -490,20 +489,15 @@ impl OrganizationService {
             Timestamp(Utc::now() + Duration::days(7)),
         );
 
-        // send an invitation link to the invitee's email
-        match self.email_service.clone() {
-            EmailService::Email {
-                resend_client,
-                resend_email,
-                site_addr,
-            } => {
-                let to = [invitee_email.as_ref()];
-                let subject = format!(
-                    "Monkesto: you were invited to the {} organization",
-                    org_name
-                );
-
-                let email_html = format!(
+        let subject = format!(
+            "Monkesto: you were invited to the {} organization",
+            org_name
+        );
+        self.email_service.send(
+            invitee_email.as_ref(),
+            &subject,
+            None,
+            |site_addr| EmailBody::Html(format!(
                     r#"
                     <!DOCTYPE html>
                     <html>
@@ -516,19 +510,11 @@ impl OrganizationService {
                     </body>
                     </html>
                     "#
-                );
-
-                let email = CreateEmailBaseOptions::new(resend_email, to, subject)
-                    .with_html(email_html.as_str());
-                resend_client.emails.send(email).await?;
-            }
-            EmailService::Log => {
-                info!(
-                    "{invitor_email} invited {invitee_email} to org {organization_id}. Go to {invite_path} to accept."
-                );
-            }
-            EmailService::None => {}
-        }
+            )),
+            || info!(
+                "{invitor_email} invited {invitee_email} to org {organization_id}. Go to {invite_path} to accept."
+            ),
+        ).await?;
 
         Ok(())
     }

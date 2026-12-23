@@ -1,6 +1,9 @@
-use crate::{AppState, authn::EmailService, expense::store::RequestStatus};
+use crate::{
+    AppState,
+    authn::{AuthnService, EmailBody, EmailService},
+    expense::store::{ExpenseEventStore, RequestStatus},
+};
 use axum::BoxError;
-use resend_rs::types::CreateEmailBaseOptions;
 use sqlx::PgPool;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -21,7 +24,7 @@ pub(crate) async fn run(pool: PgPool, state: AppState, shutdown: CancellationTok
         let mut processed = false;
         for result in [
             process_next(&pool, &state, &email).await,
-            process_next_requester(&pool, &state, &email).await,
+            process_next_requester(&pool, &state.expense_store, &state.authn_service, &email).await,
         ] {
             match result {
                 Ok(found) => processed |= found,
@@ -90,7 +93,7 @@ async fn deliver(
     email: &EmailService,
     job: &mut PendingEmail,
 ) -> Result<bool, BoxError> {
-    if matches!(email, EmailService::None) {
+    if !email.enabled() {
         return Ok(true);
     }
     let organization = job.organization_id.parse()?;
@@ -172,7 +175,8 @@ struct PendingRequesterEmail {
 
 async fn process_next_requester(
     pool: &PgPool,
-    state: &AppState,
+    expense_store: &ExpenseEventStore,
+    authn_service: &AuthnService,
     email: &EmailService,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
@@ -188,7 +192,7 @@ async fn process_next_requester(
         return Ok(false);
     };
 
-    let completed = match deliver_requester(state, email, &job).await {
+    let completed = match deliver_requester(expense_store, authn_service, email, &job).await {
         Ok(completed) => completed,
         Err(error) => {
             crate::tracing::warn!(%error, event_id = job.event_id, "will retry expense requester email");
@@ -217,16 +221,17 @@ async fn process_next_requester(
 }
 
 async fn deliver_requester(
-    state: &AppState,
+    expense_store: &ExpenseEventStore,
+    authn_service: &AuthnService,
     email: &EmailService,
     job: &PendingRequesterEmail,
 ) -> Result<bool, BoxError> {
-    if matches!(email, EmailService::None) {
+    if !email.enabled() {
         return Ok(true);
     }
     let organization = job.organization_id.parse()?;
     let expense = job.expense_id.parse()?;
-    let store = state.expense_store.organization(organization);
+    let store = expense_store.organization(organization);
     let Some(request) = store.expense(expense).await? else {
         return Ok(false);
     };
@@ -253,10 +258,7 @@ async fn deliver_requester(
         ),
         RequestStatus::Pending | RequestStatus::Withdrawn => return Ok(true),
     };
-    let users = state
-        .authn_service
-        .fetch_users(&[request.requester_id])
-        .await?;
+    let users = authn_service.fetch_users(&[request.requester_id]).await?;
     let Some(user) = users.first() else {
         return Ok(true);
     };
@@ -280,23 +282,140 @@ async fn send(
     queue: &str,
     key: &str,
 ) -> Result<(), BoxError> {
-    match email {
-        EmailService::Email {
-            resend_client,
-            resend_email,
-            site_addr,
-        } => {
-            let message = format!(
+    let send = email.send(
+        recipient,
+        subject,
+        Some(key),
+        |site_addr| {
+            EmailBody::Text(format!(
                 "{message}\n\nOpen Monkesto: {}{queue}",
                 site_addr.trim_end_matches('/')
-            );
-            let mail = CreateEmailBaseOptions::new(resend_email, [recipient], subject)
-                .with_text(&message)
-                .with_idempotency_key(key);
-            tokio::time::timeout(SEND_TIMEOUT, resend_client.emails.send(mail)).await??;
-        }
-        EmailService::Log => crate::tracing::info!(%recipient, %subject, %queue, "expense email"),
-        EmailService::None => {}
-    }
+            ))
+        },
+        || crate::tracing::info!(%recipient, %subject, %queue, "expense email"),
+    );
+    tokio::time::timeout(SEND_TIMEOUT, send).await??;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        authn::{AuthnEventStore, CapturedEmail, UserId},
+        authority::{Actor, Authority},
+        email::Email,
+        expense::{
+            DepartmentId, ExpenseId,
+            event::{Delivery, Submission},
+            store::{self, ReviewDecision},
+        },
+        organization::OrganizationId,
+        time::Timestamp,
+    };
+    use std::sync::{Arc, Mutex};
+
+    const REQUESTER_EMAIL: &str = "requester@example.com";
+    const SITE: &str = "https://monkesto.example";
+
+    async fn deliver_decision(
+        pool: &PgPool,
+        decision: ReviewDecision,
+        expected_jobs: usize,
+    ) -> Result<(OrganizationId, Vec<CapturedEmail>), BoxError> {
+        let auth_store = AuthnEventStore::try_new(pool.clone()).await?;
+        let authn =
+            AuthnService::try_new(pool.clone(), &auth_store, EmailService::disabled()).await?;
+        let listener = tokio::spawn(crate::authn::event_listener(auth_store, authn.clone()));
+        let requester = UserId::new();
+        let timestamp = Timestamp(chrono::DateTime::UNIX_EPOCH);
+        let user_event = authn
+            .create_user(
+                requester,
+                Email::try_new(REQUESTER_EMAIL)?,
+                webauthn_rs::prelude::Uuid::new_v4(),
+                Authority::Direct(Actor::System),
+                timestamp,
+            )
+            .await?;
+        let projected =
+            tokio::time::timeout(Duration::from_secs(5), authn.wait_for(user_event)).await;
+        listener.abort();
+        projected?;
+
+        let store = store::open(pool).await?;
+        let organization = OrganizationId::new();
+        let expenses = store.organization(organization);
+        let expense = ExpenseId::new();
+        expenses
+            .submit(
+                expense,
+                requester,
+                Submission {
+                    department_id: DepartmentId::new(),
+                    amount_cents: 1234,
+                    payee: "Jordan Lee".into(),
+                    description: "Supplies".into(),
+                    delivery: Delivery::Pickup,
+                    receipt_file_ids: Vec::new(),
+                },
+                timestamp,
+                false,
+            )
+            .await?;
+        let request = expenses.expense(expense).await?.unwrap();
+        expenses
+            .record_review(expense, request, UserId::new(), decision, timestamp)
+            .await?;
+
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let email = EmailService::capture(SITE, messages.clone());
+        for _ in 0..expected_jobs {
+            assert!(process_next_requester(pool, &store, &authn, &email).await?);
+        }
+        assert!(!process_next_requester(pool, &store, &authn, &email).await?);
+        let captured = std::mem::take(&mut *messages.lock().unwrap());
+        Ok((organization, captured))
+    }
+
+    #[sqlx::test(migrations = false)]
+    #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]
+    async fn combined_approval_and_check_written_sends_one_requester_email(
+        pool: PgPool,
+    ) -> Result<(), BoxError> {
+        let (organization, messages) =
+            deliver_decision(&pool, ReviewDecision::MarkCheckWritten, 2).await?;
+        assert_eq!(
+            messages,
+            [CapturedEmail {
+                recipient: REQUESTER_EMAIL.into(),
+                subject: "Monkesto: Expense check written".into(),
+                body: format!(
+                    "The check for your expense request was marked written.\n\nOpen Monkesto: {SITE}/expense/{organization}/"
+                ),
+            }]
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = false)]
+    #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]
+    async fn rejection_email_includes_reason_and_my_requests_link(
+        pool: PgPool,
+    ) -> Result<(), BoxError> {
+        let reason = "Please provide a receipt.";
+        let (organization, messages) =
+            deliver_decision(&pool, ReviewDecision::Reject(reason.into()), 1).await?;
+        assert_eq!(
+            messages,
+            [CapturedEmail {
+                recipient: REQUESTER_EMAIL.into(),
+                subject: "Monkesto: Expense rejected".into(),
+                body: format!(
+                    "Your expense request was rejected.\n\nReason: {reason}\n\nOpen Monkesto: {SITE}/expense/{organization}/"
+                ),
+            }]
+        );
+        Ok(())
+    }
 }
