@@ -33,7 +33,7 @@ type ReviewRow = {
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 type Decision = "approve" | "reject" | "revoke_approval" | "mark_check_written" | "undo_fulfillment";
 
-const actionClass = "rounded-md border border-gray-400 px-3 py-2 text-sm disabled:opacity-50";
+const actionClass = "expense-button";
 
 export function ReviewPage(handle: Handle<{ organizationId: string }>) {
   const expensePath = `/expense/${encodeURIComponent(handle.props.organizationId)}/`;
@@ -126,23 +126,25 @@ export function ReviewPage(handle: Handle<{ organizationId: string }>) {
 
   function section(title: string, requests: ReviewRow[]) {
     if (requests.length === 0) return null;
-    return <section className="space-y-2">
-      <h2 className="text-xl font-semibold">{title}</h2>
-      <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+    return <section className="expense-panel space-y-3">
+      <h2>{title}</h2>
+      <ul className="expense-list">
         {requests.map(renderRow)}
       </ul>
     </section>;
   }
 
   function renderRow(row: ReviewRow) {
-    return <li key={row.id} className="py-3">
+    return <li key={row.id}>
       <details>
-        <summary className="cursor-pointer">
-          <span className="font-medium">{row.payee} · ${row.amount}</span>
-          <span className="ml-3">{statusLabel[row.status.kind]}</span>
-          <span className="block text-sm">{row.departmentName} · <time dateTime={row.timestamp}>{dateTime.format(new Date(row.timestamp))}</time></span>
+        <summary className="expense-summary">
+          <span className="expense-row-title">
+            <span className="font-medium">{row.payee} · ${row.amount}</span>
+            <span className="expense-status" data-status={row.status.kind}>{statusLabel[row.status.kind]}</span>
+          </span>
+          <span className="expense-meta">{row.departmentName} · <time dateTime={row.timestamp}>{dateTime.format(new Date(row.timestamp))}</time></span>
         </summary>
-        <div className="space-y-3 py-3">
+        <div className="space-y-3 pt-4">
           <p className="whitespace-pre-wrap">{row.description}</p>
           <p>{row.delivery}</p>
           {row.mailingAddress && <p className="whitespace-pre-wrap">{row.mailingRecipient}{"\n"}{row.mailingAddress}</p>}
@@ -153,7 +155,7 @@ export function ReviewPage(handle: Handle<{ organizationId: string }>) {
           </ul>}
           {row.status.kind === "rejected" && <p className="whitespace-pre-wrap">{row.status.reason}</p>}
           {row.canMarkCheckWritten && (
-            <button type="button" className={actionClass} disabled={busy.has(row.id)} mix={act(row, "mark_check_written")}>
+            <button type="button" className="expense-button expense-button--primary" disabled={busy.has(row.id)} mix={act(row, "mark_check_written")}>
               {row.status.kind === "pending" ? "Approve and mark check written" : "Mark check written"}
             </button>
           )}
@@ -165,11 +167,11 @@ export function ReviewPage(handle: Handle<{ organizationId: string }>) {
           )}
           {row.canApprove && row.status.kind === "pending" && <>
             {!row.canMarkCheckWritten && (
-              <button type="button" className={actionClass} disabled={busy.has(row.id)} mix={act(row, "approve")}>Approve</button>
+              <button type="button" className="expense-button expense-button--primary" disabled={busy.has(row.id)} mix={act(row, "approve")}>Approve</button>
             )}
             <form className="space-y-2" mix={reject(row)}>
               <label className="block">Rejection reason
-                <textarea name="reason" className="block w-full rounded-md border border-gray-400 px-3 py-2 dark:bg-gray-900" rows={2} required maxLength={4096} disabled={busy.has(row.id)} />
+                <textarea name="reason" className="expense-field" rows={2} required maxLength={4096} disabled={busy.has(row.id)} />
               </label>
               <button type="submit" className={actionClass} disabled={busy.has(row.id)}>Reject</button>
             </form>
@@ -180,10 +182,10 @@ export function ReviewPage(handle: Handle<{ organizationId: string }>) {
     </li>;
   }
 
-  return () => <main className="mx-auto max-w-2xl space-y-6 px-4 py-8">
-    <header className="space-y-2">
-      <a href={expensePath} className="text-sm underline">Back to Expense</a>
-      <h1 className="text-3xl font-semibold">Expense queue</h1>
+  return () => <main className="expense-page expense-page--compact">
+    <header className="expense-header">
+      <a href={expensePath} className="expense-brand expense-back"><img className="expense-mark" src="/logo.svg" alt="" /><span>Back to Expense</span></a>
+      <h1>Expense queue</h1>
     </header>
     {status && <p role="status">{status}</p>}
     {signIn && <a className="underline" href={`/signin?next=${encodeURIComponent(path)}`}>Sign in to Monkesto</a>}

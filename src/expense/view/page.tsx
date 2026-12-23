@@ -223,10 +223,10 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
             return <li key={id} className="flex flex-wrap items-baseline justify-between gap-x-3">
               <span>{member?.email ?? id}
                 {roster && !member?.currentMember && (
-                  <span className="block text-sm text-gray-600 dark:text-gray-300">Active assignment · Not currently an organization member</span>
+                  <span className="block expense-meta">Active assignment · Not currently an organization member</span>
                 )}
               </span>
-              <button type="button" className="text-sm underline disabled:opacity-50" disabled={busy} mix={removeMember(target, id)} aria-label={`Remove ${role} ${member?.email ?? id}`}>Remove</button>
+              <button type="button" className="expense-text-button" disabled={busy} mix={removeMember(target, id)} aria-label={`Remove ${role} ${member?.email ?? id}`}>Remove</button>
             </li>;
           })}
         </ul>
@@ -234,15 +234,15 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
       {available.length > 0 ? (
         <form className="flex flex-wrap items-end gap-3" mix={assignMember(target)}>
           <label className="block grow text-sm">Organization member
-            <select name="user_id" className="block w-full rounded-md border border-gray-400 px-3 py-2 dark:bg-gray-900" required disabled={busy}>
+            <select name="user_id" className="expense-field" required disabled={busy}>
               <option value="">Choose a member</option>
               {available.map(member => <option key={member.userId} value={member.userId}>{member.email}</option>)}
             </select>
           </label>
-          <button type="submit" className="rounded-md border border-gray-400 px-3 py-2 text-sm disabled:opacity-50" disabled={busy}>{role === "approver" ? "Assign approver" : "Grant treasury access"}</button>
+          <button type="submit" className="expense-button" disabled={busy}>{role === "approver" ? "Assign approver" : "Grant treasury access"}</button>
         </form>
       ) : roster && (
-        <p className="text-sm text-gray-600 dark:text-gray-300">
+        <p className="expense-meta">
           No other current members to assign. <a className="underline" href={`/organization/${encodeURIComponent(organizationId)}`}>Manage organization members</a>
         </p>
       )}
@@ -251,23 +251,23 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
   }
 
   function approversFor(department: DepartmentCreated) {
-    return <li key={department.id} className="space-y-3 py-4">
+    return <li key={department.id} className="space-y-3">
       <h3 className="font-semibold">{department.name}</h3>
       {assignmentControls(approverPath(department.id), assignments.get(department.id) ?? new Set(), "approver")}
     </li>;
   }
 
   return () => (
-    <main className="mx-auto max-w-2xl space-y-6 px-4 py-8">
-      <header className="space-y-2">
-        <a href={`/expense/${encodeURIComponent(organizationId)}/`} className="text-sm underline">Back to Expense</a>
-        <h1 className="text-3xl font-semibold">Departments</h1>
+    <main className="expense-page expense-page--compact">
+      <header className="expense-header">
+        <a href={`/expense/${encodeURIComponent(organizationId)}/`} className="expense-brand expense-back"><img className="expense-mark" src="/logo.svg" alt="" /><span>Back to Expense</span></a>
+        <h1>Departments</h1>
       </header>
 
       <form
         action={departmentPath}
         method="post"
-        className="space-y-3"
+        className="expense-panel space-y-3"
         hidden={availability !== "open"}
         mix={createDepartment}
       >
@@ -277,36 +277,36 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
           name="name"
           type="text"
           autoComplete="off"
-          className="block w-full rounded-md border border-gray-400 px-3 py-2"
+          className="expense-field"
           readOnly={creating}
           required
         />
         <button
           type="submit"
-          className="rounded-md bg-indigo-600 px-4 py-2 font-medium text-white disabled:opacity-50"
+          className="expense-button expense-button--primary"
           disabled={creating}
         >
           Add department
         </button>
-        <p role="status">{createStatus}</p>
+        <p className="expense-feedback" role="status">{createStatus}</p>
       </form>
 
-      <section aria-labelledby="department-list-heading" className="space-y-2">
-        <h2 id="department-list-heading" className="text-lg font-semibold">Department list</h2>
+      <section aria-labelledby="department-list-heading" className="expense-panel space-y-3">
+        <h2 id="department-list-heading">Department list</h2>
         <p role="status">{feedStatus}</p>
         {availability === "unavailable" && organizationId && (
           <a href="/signin?next=%2Fexpense%2F" className="underline">Sign in to Monkesto</a>
         )}
         {availability === "open" && departments.size === 0 && <p>No departments yet.</p>}
         {departments.size > 0 && (
-          <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+          <ul className="expense-list">
             {[...departments.values()].map(approversFor)}
           </ul>
         )}
       </section>
       {roster && (
-        <section className="space-y-3" aria-labelledby="treasury-access">
-          <h2 id="treasury-access" className="text-lg font-semibold">Treasury access</h2>
+        <section className="expense-panel space-y-3" aria-labelledby="treasury-access">
+          <h2 id="treasury-access">Treasury access</h2>
           <p className="text-sm">Grant treasury access to members who write checks. Admins can grant it to themselves.</p>
           {assignmentControls(treasuryPath, treasurers, "treasurer")}
         </section>

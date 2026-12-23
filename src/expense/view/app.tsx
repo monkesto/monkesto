@@ -76,17 +76,17 @@ export function ExpenseApp(handle: Handle) {
 
   return () => {
     const choices = [...organizations.values()].filter(org => org.role).sort((a, b) => a.name.localeCompare(b.name));
-    return <main className="mx-auto max-w-2xl space-y-6 px-4 py-8">
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-3xl font-semibold">Monkesto Expense</h1>
-        <a href="/organization/" className="text-sm text-indigo-600">Manage organizations</a>
+    return <main className="expense-page expense-page--compact">
+      <header className="expense-header">
+        <h1 className="expense-brand"><img className="expense-mark" src="/logo.svg" alt="" />Monkesto Expense</h1>
+        <a href="/organization/" className="expense-nav">Manage organizations</a>
       </header>
       {status && <p role="status">{status}</p>}
       {signedOut && <a href="/signin?next=%2Fexpense%2F" className="underline">Sign in to Monkesto</a>}
-      {!loading && choices.length > 0 && <section className="space-y-4">
-        <h2 className="text-xl font-semibold">Choose an organization</h2>
+      {!loading && choices.length > 0 && <section className="expense-panel space-y-4">
+        <h2>Choose an organization</h2>
         <ul className="space-y-3">{choices.map(org => <li key={org.id}>
-          <a href={`/expense/${encodeURIComponent(org.id)}/`} className="block rounded-md border border-gray-300 px-4 py-3 hover:border-indigo-500 dark:border-gray-600">{org.name}</a>
+          <a href={`/expense/${encodeURIComponent(org.id)}/`} className="expense-choice">{org.name}<span aria-hidden="true">→</span></a>
         </li>)}</ul>
       </section>}
       {!loading && !status && choices.length === 0 && <p>Open the check request link shared by your organization.</p>}
