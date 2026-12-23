@@ -6,8 +6,8 @@ use crate::theme::theme_with_head;
 use axum::extract::Extension;
 use axum::extract::Form;
 use axum::extract::Query;
-use axum::response::IntoResponse;
-use axum::response::Redirect;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum_login::AuthnBackend;
 use maud::html;
 use maud::{Markup, PreEscaped};
@@ -155,6 +155,32 @@ pub async fn signin_get(
     )
 }
 
+fn signin_failure(next: &str, message: &str) -> Response {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("next", next)
+        .finish();
+    let retry_url = format!("/signin?{query}");
+    let page = theme_with_head(
+        Some("Sign-in failed"),
+        html! {},
+        html! {
+            main class="mx-auto max-w-md space-y-4 px-6 py-12" {
+                h1 class="text-2xl font-bold" { "Couldn’t sign in" }
+                p { (message) }
+                a href=(retry_url) class="inline-block rounded-md bg-indigo-600 px-4 py-2 font-medium text-white" {
+                    "Try signing in again"
+                }
+            }
+        },
+    );
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::CACHE_CONTROL, "no-store")],
+        page,
+    )
+        .into_response()
+}
+
 pub async fn signin_post(
     Extension(webauthn): Extension<Arc<Webauthn>>,
     Extension(authn_service): Extension<AuthnService>,
@@ -186,22 +212,35 @@ pub async fn signin_post(
         serde_json::from_str(credential_json).map_err(UserError::from)?;
 
     let session = &auth_session.session;
-    let auth_state = session
+    let Some(auth_state) = session
         .get::<PasskeyAuthentication>("identifierless_auth_state")
         .await
         .map_err(UserError::from)?
-        .ok_or(UserError::SessionNotFound)?;
+    else {
+        return Ok(signin_failure(
+            redirect_to,
+            "This sign-in attempt has expired.",
+        ));
+    };
 
     _ = session.remove_value("identifierless_auth_state").await;
 
-    let auth_result = webauthn
-        .finish_passkey_authentication(&credential, &auth_state)
-        .map_err(PasskeyError::from)?;
+    const PASSKEY_REJECTED: &str = "We couldn’t verify that passkey. Try again with a passkey you’ve registered with Monkesto.";
+    let auth_result = match webauthn.finish_passkey_authentication(&credential, &auth_state) {
+        Ok(result) => result,
+        Err(error) => {
+            crate::tracing::warn!(%error, "Passkey sign-in failed");
+            return Ok(signin_failure(redirect_to, PASSKEY_REJECTED));
+        }
+    };
 
-    let (user_id, _passkey_id) = authn_service
+    let Some((user_id, _passkey_id)) = authn_service
         .find_user_by_credential(auth_result.cred_id())
         .await?
-        .ok_or(UserError::CredentialNotFound)?;
+    else {
+        crate::tracing::warn!(error = %UserError::CredentialNotFound, "Passkey sign-in failed");
+        return Ok(signin_failure(redirect_to, PASSKEY_REJECTED));
+    };
 
     let user = authn_service
         .get_user(&user_id)
@@ -211,4 +250,22 @@ pub async fn signin_post(
     auth_session.login(&user).await.map_err(UserError::from)?;
 
     Ok(Redirect::to(redirect_to).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_signin_offers_a_retry_to_the_original_destination() {
+        let response = signin_failure("/expense/", "We couldn’t verify that passkey.");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&bytes).unwrap();
+        assert!(html.contains("We couldn’t verify that passkey."));
+        assert!(html.contains("href=\"/signin?next=%2Fexpense%2F\""));
+    }
 }
