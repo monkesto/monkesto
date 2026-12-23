@@ -325,6 +325,11 @@ async fn run() {
     let site_root = env::var("SITE_ROOT").unwrap_or_else(|_| "target/site".to_string());
 
     let shutdown_token = CancellationToken::new();
+    tokio::spawn(expense::review_email::run(
+        public_pool.clone(),
+        state.clone(),
+        shutdown_token.clone(),
+    ));
     let app = Router::new()
         .route_service(
             "/monkesto.css",

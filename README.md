@@ -211,6 +211,11 @@ check-written confirmation to return the expense to Approved. From Departments,
 admins can grant treasury access to current members, including themselves, to view organization requests,
 open receipts, and mark checks written.
 
+New pending expenses and revoked approvals queue a review email for current
+department approvers. The email links to the Expense queue. The worker skips
+requests that are already decided and retries failed deliveries independently
+of the expense command. `RESEND_EMAIL=LOG` logs review emails locally.
+
 Global admin status alone does not grant access.
 
 Run `npm run test:expense` for the Expense discovery reducer tests.

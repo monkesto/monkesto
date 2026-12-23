@@ -3,6 +3,7 @@ mod discovery;
 pub mod event;
 mod feed;
 mod review;
+pub(crate) mod review_email;
 pub mod store;
 mod submission;
 mod view;

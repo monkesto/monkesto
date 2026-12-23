@@ -1,0 +1,183 @@
+use crate::{AppState, authn::EmailService, expense::store::RequestStatus};
+use axum::BoxError;
+use resend_rs::types::CreateEmailBaseOptions;
+use sqlx::PgPool;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const SEND_TIMEOUT: Duration = Duration::from_secs(15);
+
+struct PendingEmail {
+    event_id: i64,
+    organization_id: String,
+    expense_id: String,
+    delivered_to: Vec<String>,
+}
+
+pub(crate) async fn run(pool: PgPool, state: AppState, shutdown: CancellationToken) {
+    let email = EmailService::new();
+    while !shutdown.is_cancelled() {
+        match process_next(&pool, &state, &email).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => crate::tracing::warn!(%error, "expense review email processing failed"),
+        }
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            _ = tokio::time::sleep(POLL_INTERVAL) => {}
+        }
+    }
+}
+
+async fn process_next(
+    pool: &PgPool,
+    state: &AppState,
+    email: &EmailService,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let job = sqlx::query_as!(
+        PendingEmail,
+        "SELECT event_id, organization_id, expense_id, delivered_to
+         FROM expense.review_email WHERE next_attempt_at <= now()
+         ORDER BY next_attempt_at, event_id LIMIT 1 FOR UPDATE SKIP LOCKED",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(mut job) = job else {
+        return Ok(false);
+    };
+
+    let completed = match deliver(state, email, &mut job).await {
+        Ok(completed) => completed,
+        Err(error) => {
+            crate::tracing::warn!(%error, event_id = job.event_id, "will retry expense review email");
+            false
+        }
+    };
+    if completed {
+        sqlx::query!(
+            "DELETE FROM expense.review_email WHERE event_id = $1",
+            job.event_id
+        )
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query!(
+            "UPDATE expense.review_email
+             SET next_attempt_at = clock_timestamp() + interval '1 minute', delivered_to = $2
+             WHERE event_id = $1",
+            job.event_id,
+            &job.delivered_to,
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+async fn deliver(
+    state: &AppState,
+    email: &EmailService,
+    job: &mut PendingEmail,
+) -> Result<bool, BoxError> {
+    if matches!(email, EmailService::None) {
+        return Ok(true);
+    }
+    let organization = job.organization_id.parse()?;
+    let expense = job.expense_id.parse()?;
+    let store = state.expense_store.organization(organization);
+    let Some(request) = store.expense(expense).await? else {
+        // A preceding in-flight write can hold back the event store's read watermark.
+        return Ok(false);
+    };
+    if request.version < job.event_id {
+        return Ok(false);
+    }
+    if request.version != job.event_id || request.status != RequestStatus::Pending {
+        return Ok(true);
+    }
+
+    let roles = state
+        .organization_service
+        .member_roles(organization)
+        .await?;
+    let recipients: Vec<_> = store
+        .department_approvers(request.submission.department_id)
+        .await?
+        .into_iter()
+        .filter(|user| super::current_member(roles.get(user).copied()))
+        .filter(|user| !job.delivered_to.contains(&user.to_string()))
+        .collect();
+    if recipients.is_empty() {
+        return Ok(true);
+    }
+
+    let queue = format!("/expense/{organization}/review/");
+    let mut completed = true;
+    for user in state.authn_service.fetch_users(&recipients).await? {
+        if !super::current_member(
+            state
+                .organization_service
+                .membership(organization, user.id)
+                .await?,
+        ) || !store
+            .approver_departments(user.id)
+            .await?
+            .contains(&request.submission.department_id)
+        {
+            continue;
+        }
+        let Some(current) = store.expense(expense).await? else {
+            return Ok(false);
+        };
+        if current.version != job.event_id || current.status != RequestStatus::Pending {
+            return Ok(true);
+        }
+
+        match email {
+            EmailService::Email {
+                resend_client,
+                resend_email,
+                site_addr,
+            } => {
+                let message = format!(
+                    "An expense in one of your departments is awaiting approval.\n\nOpen the Expense queue: {}{queue}",
+                    site_addr.trim_end_matches('/')
+                );
+                let key = format!("expense-review/{expense}/{}/{}", job.event_id, user.id);
+                let mail = CreateEmailBaseOptions::new(
+                    resend_email,
+                    [user.email.as_ref()],
+                    "Monkesto: Expense awaiting approval",
+                )
+                .with_text(&message)
+                .with_idempotency_key(&key);
+                match tokio::time::timeout(SEND_TIMEOUT, resend_client.emails.send(mail)).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => {
+                        crate::tracing::warn!(%error, event_id = job.event_id, "could not send expense review email");
+                        completed = false;
+                        continue;
+                    }
+                    Err(_) => {
+                        crate::tracing::warn!(
+                            event_id = job.event_id,
+                            "expense review email timed out"
+                        );
+                        completed = false;
+                        continue;
+                    }
+                }
+            }
+            EmailService::Log => crate::tracing::info!(
+                recipient = %user.email, expense_id = %expense, event_id = job.event_id,
+                %queue, "expense awaiting approval review email"
+            ),
+            EmailService::None => unreachable!(),
+        }
+        job.delivered_to.push(user.id.to_string());
+    }
+    Ok(completed)
+}

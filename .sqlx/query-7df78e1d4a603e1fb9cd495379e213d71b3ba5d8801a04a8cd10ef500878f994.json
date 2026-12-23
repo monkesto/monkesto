@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE expense.review_email\n             SET next_attempt_at = clock_timestamp() + interval '1 minute', delivered_to = $2\n             WHERE event_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7df78e1d4a603e1fb9cd495379e213d71b3ba5d8801a04a8cd10ef500878f994"
+}

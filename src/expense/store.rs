@@ -38,9 +38,13 @@ pub async fn open(database: &PgPool) -> Result<ExpenseEventStore, StoreError> {
         .connect_with(database.connect_options().as_ref().clone())
         .await?;
 
-    Ok(ExpenseEventStore(
-        PgEventStore::try_new(pool, Prost::default()).await?,
-    ))
+    let store = PgEventStore::try_new(pool, Prost::default()).await?;
+    let mut tx = database.begin().await?;
+    sqlx::raw_sql(include_str!("review_email.sql"))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(ExpenseEventStore(store))
 }
 
 #[derive(Clone)]
@@ -396,6 +400,30 @@ impl OrganizationExpenseStore {
                 yield event;
             }
         }
+    }
+
+    pub(super) async fn department_approvers(
+        &self,
+        department_id: DepartmentId,
+    ) -> Result<HashSet<UserId>, StoreError> {
+        let organization_id = self.organization_id;
+        let query = query!(DepartmentEvent; organization_id == organization_id, department_id == department_id);
+        let mut events = self.store.stream(&query);
+        let mut approvers = HashSet::new();
+        while let Some(item) = events.try_next().await? {
+            if let StreamItem::Event(event) = item {
+                match event.into_inner() {
+                    DepartmentEvent::DepartmentApproverAssigned { user_id, .. } => {
+                        approvers.insert(user_id);
+                    }
+                    DepartmentEvent::DepartmentApproverRemoved { user_id, .. } => {
+                        approvers.remove(&user_id);
+                    }
+                    DepartmentEvent::DepartmentCreated { .. } => {}
+                }
+            }
+        }
+        Ok(approvers)
     }
 
     pub(super) async fn approver_departments(

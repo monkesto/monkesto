@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT event_id, organization_id, expense_id, delivered_to\n         FROM expense.review_email WHERE next_attempt_at <= now()\n         ORDER BY next_attempt_at, event_id LIMIT 1 FOR UPDATE SKIP LOCKED",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "event_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "organization_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "expense_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "delivered_to",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "eabda6cfff9539f4be43a6ca8f33017c730a6db883bbbc343fd8c80e7ceb83b0"
+}
