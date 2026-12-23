@@ -212,9 +212,12 @@ admins can grant treasury access to current members, including themselves, to vi
 open receipts, and mark checks written.
 
 New pending expenses and revoked approvals queue a review email for current
-department approvers. The email links to the Expense queue. The worker skips
-requests that are already decided and retries failed deliveries independently
-of the expense command. `RESEND_EMAIL=LOG` logs review emails locally.
+department approvers with a link to the Expense queue. Requesters receive a link
+to My Requests when an expense is approved, rejected with a reason, or marked
+check written. A combined approval and check-written action queues delivery of
+the check-written message only. The worker skips superseded notifications and
+retries failed deliveries independently of the expense command.
+`RESEND_EMAIL=LOG` logs expense emails locally.
 
 Global admin status alone does not grant access.
 

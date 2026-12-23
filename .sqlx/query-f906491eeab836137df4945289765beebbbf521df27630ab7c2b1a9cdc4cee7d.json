@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE expense.requester_email\n             SET next_attempt_at = clock_timestamp() + interval '1 minute'\n             WHERE event_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f906491eeab836137df4945289765beebbbf521df27630ab7c2b1a9cdc4cee7d"
+}
