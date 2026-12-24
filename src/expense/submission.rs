@@ -15,8 +15,9 @@ use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Extension, Multipart, Path, State, multipart::MultipartError},
     http::{StatusCode, header},
+    middleware::from_fn,
     response::{
-        IntoResponse, Redirect, Response,
+        IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
     routing::{get, post},
@@ -36,6 +37,7 @@ pub(super) fn router(shutdown: CancellationToken) -> Router<AppState> {
         .route(
             "/expense/{organization_id}/",
             get(page)
+                .layer(from_fn(super::view::require_session))
                 .post(submit)
                 .layer(DefaultBodyLimit::max(MAX_FORM_SIZE)),
         )
@@ -72,18 +74,10 @@ pub(super) async fn organization(
 async fn page(
     State(state): State<AppState>,
     Path(raw): Path<String>,
-    session: AuthSession,
-) -> Result<Response, StatusCode> {
+) -> Result<impl IntoResponse, StatusCode> {
     let id = organization_id(&raw)?;
     organization(&state, id).await?;
-    if session.user.is_none() {
-        return Ok(Redirect::to(&format!("/signin?next=%2Fexpense%2F{id}%2F")).into_response());
-    }
-    Ok((
-        [(header::CACHE_CONTROL, "private, no-store")],
-        super::view::bootstrap().await,
-    )
-        .into_response())
+    Ok(super::view::bootstrap().await)
 }
 
 #[derive(Serialize)]

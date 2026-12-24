@@ -1,5 +1,6 @@
 import { on, type Handle } from "@remix-run/component";
 import { statusLabel, type RequestStatus } from "./review";
+import { checkExpenseSession, redirectToSignIn } from "./session";
 
 type FormContext = {
   organizationName: string;
@@ -23,7 +24,6 @@ const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeS
 
 export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
   const path = `/expense/${encodeURIComponent(handle.props.organizationId)}/`;
-  const signIn = `/signin?next=${encodeURIComponent(path)}`;
   const requests = new Map<string, RequestSummary & { status: RequestStatus }>();
   const withdrawing = new Set<string>();
   const withdrawalErrors = new Map<string, string>();
@@ -35,15 +35,13 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
   let delivery = "pickup";
   let departmentId = "";
   let submitting = false;
-  let signedOut = false;
 
   function sessionEnded() {
     source?.close();
     context = undefined;
     requests.clear();
-    signedOut = true;
-    listStatus = "Sign in to view your requests.";
     handle.update();
+    redirectToSignIn();
   }
 
   handle.queueTask(async () => {
@@ -112,9 +110,12 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
     });
     feed.addEventListener("error", () => {
       requests.clear();
-      listStatus = feed.readyState === EventSource.CLOSED
-        ? "Could not load your requests. Sign in or reload to try again."
-        : "Reconnecting to your requests…";
+      if (feed.readyState === EventSource.CLOSED) {
+        listStatus = "Could not load your requests. Reload to try again.";
+        void checkExpenseSession(handle.signal);
+      } else {
+        listStatus = "Reconnecting to your requests…";
+      }
       handle.update();
     });
   });
@@ -195,8 +196,7 @@ export function SubmissionPage(handle: Handle<{ organizationId: string }>) {
       <div className="expense-columns">
         <div className="space-y-3">
           {contextError && <p role="alert">{contextError}</p>}
-          {!context && !contextError && !signedOut && <p role="status">Loading the expense form…</p>}
-          {signedOut && <a className="underline" href={signIn}>Sign in to Monkesto</a>}
+          {!context && !contextError && <p role="status">Loading the expense form…</p>}
           {context && context.departments.length === 0 && <p>No departments are accepting requests yet.</p>}
           {context && context.departments.length > 0 && (
             <form className="expense-panel" action={path} method="post" enctype="multipart/form-data" mix={submit}>

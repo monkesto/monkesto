@@ -15,6 +15,7 @@ use crate::{
 };
 use axum::{
     Router,
+    middleware::from_fn,
     routing::{get, post},
 };
 use tokio_util::sync::CancellationToken;
@@ -29,7 +30,9 @@ pub(crate) fn router(shutdown: CancellationToken, site_root: &str) -> Router<App
         .merge(review::router(shutdown))
         .route(
             "/expense/{organization_id}/department/",
-            get(view::department).post(commands::create_department_post),
+            get(view::department)
+                .layer(from_fn(view::require_session))
+                .post(commands::create_department_post),
         )
         .route(
             "/expense/{organization_id}/department/{department_id}/approver",

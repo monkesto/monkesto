@@ -1,6 +1,7 @@
 import { fromJsonString } from "@bufbuild/protobuf";
 import { on, type Handle } from "@remix-run/component";
 import { DepartmentCreatedSchema, type DepartmentCreated } from "../../../target/proto/monkesto/expense/expense_pb";
+import { checkExpenseSession, redirectToSignIn } from "./session";
 
 type RosterEntry = { userId: string; email: string | null; currentMember: boolean };
 type ApproverChange = { departmentId: string; userId: string };
@@ -111,13 +112,16 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
     });
     source.addEventListener("session-ended", () => {
       if (current !== connection) return;
-      source.close(); connection++; clearDepartments(); createStatus = "";
-      availability = "unavailable"; feedStatus = "Your session ended. Sign in to continue."; handle.update();
+      source.close(); connection++;
+      showUnavailableFeed();
+      redirectToSignIn();
     });
     source.addEventListener("error", () => {
       if (current !== connection) return;
-      if (source.readyState === EventSource.CLOSED) showUnavailableFeed();
-      else {
+      if (source.readyState === EventSource.CLOSED) {
+        showUnavailableFeed();
+        void checkExpenseSession(handle.signal);
+      } else {
         clearDepartments();
         availability = "connecting";
         feedStatus = "Reconnecting to the department feed…";
@@ -156,7 +160,9 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
         createStatus = "Department added.";
       } else if (response.status === 400) {
         createStatus = "Enter a department name.";
-      } else if (response.status === 401 || response.status === 403) {
+      } else if (response.status === 401) {
+        redirectToSignIn();
+      } else if (response.status === 403) {
         feed?.close();
         showUnavailableFeed();
       } else {
@@ -184,7 +190,9 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
       });
       if (current !== connection) return false;
       if (response.ok) return true;
-      if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
+        redirectToSignIn();
+      } else if (response.status === 403) {
         feed?.close();
         showUnavailableFeed();
       } else {
@@ -294,9 +302,6 @@ export function DepartmentPage(handle: Handle<{ organizationId: string }>) {
       <section aria-labelledby="department-list-heading" className="expense-panel space-y-3">
         <h2 id="department-list-heading">Department list</h2>
         <p role="status">{feedStatus}</p>
-        {availability === "unavailable" && organizationId && (
-          <a href="/signin?next=%2Fexpense%2F" className="underline">Sign in to Monkesto</a>
-        )}
         {availability === "open" && departments.size === 0 && <p>No departments yet.</p>}
         {departments.size > 0 && (
           <ul className="expense-list">

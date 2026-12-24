@@ -1,4 +1,5 @@
 import { on, type Handle } from "@remix-run/component";
+import { checkExpenseSession, redirectToSignIn } from "./session";
 
 export type RequestStatus =
   | { kind: "pending" | "withdrawn" | "approved" | "fulfilled" }
@@ -42,7 +43,6 @@ export function ReviewPage(handle: Handle<{ organizationId: string }>) {
   const busy = new Set<string>();
   let rows: ReviewRow[] = [];
   let status = "Loading department requests…";
-  let signIn = false;
 
   handle.queueTask(() => {
     if (handle.signal.aborted) return;
@@ -62,8 +62,8 @@ export function ReviewPage(handle: Handle<{ organizationId: string }>) {
     });
     feed.addEventListener("session-ended", () => {
       feed.close();
-      signIn = true;
       clear("Your session ended.");
+      redirectToSignIn();
     });
     feed.addEventListener("ReviewQueue", raw => {
       try {
@@ -80,8 +80,12 @@ export function ReviewPage(handle: Handle<{ organizationId: string }>) {
       }
     });
     feed.addEventListener("error", () => {
-      signIn = feed.readyState === EventSource.CLOSED;
-      clear(signIn ? "Could not open the review queue." : "Reconnecting to the review queue…");
+      if (feed.readyState === EventSource.CLOSED) {
+        clear("Could not open the review queue.");
+        void checkExpenseSession(handle.signal);
+      } else {
+        clear("Reconnecting to the review queue…");
+      }
     });
   });
 
@@ -97,6 +101,10 @@ export function ReviewPage(handle: Handle<{ organizationId: string }>) {
       const response = await fetch(`${path}${encodeURIComponent(id)}/decision`, {
         method: "POST", body, signal: handle.signal,
       });
+      if (response.status === 401) {
+        redirectToSignIn();
+        return;
+      }
       if (response.ok) return;
       const message = await response.text();
       if (rows.find(current => current.id === id)?.version === version) {
@@ -188,7 +196,6 @@ export function ReviewPage(handle: Handle<{ organizationId: string }>) {
       <h1>Expense queue</h1>
     </header>
     {status && <p role="status">{status}</p>}
-    {signIn && <a className="underline" href={`/signin?next=${encodeURIComponent(path)}`}>Sign in to Monkesto</a>}
     {!status && rows.length === 0 && <p>No expense requests to show yet.</p>}
     {section("Ready to pay", rows.filter(row => row.status.kind === "approved"))}
     {section("Awaiting approval", rows.filter(row => row.status.kind === "pending"))}

@@ -17,8 +17,9 @@ use axum::{
     BoxError, Form, Router,
     extract::{Extension, Path, State},
     http::{StatusCode, header},
+    middleware::from_fn,
     response::{
-        IntoResponse, Redirect, Response,
+        IntoResponse,
         sse::{Event, KeepAlive, Sse},
     },
     routing::{get, post},
@@ -35,7 +36,10 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) fn router(shutdown: CancellationToken) -> Router<AppState> {
     Router::new()
-        .route("/expense/{organization_id}/review/", get(page))
+        .route(
+            "/expense/{organization_id}/review/",
+            get(page).layer(from_fn(super::view::require_session)),
+        )
         .route("/expense/{organization_id}/review/events", get(events))
         .route(
             "/expense/{organization_id}/review/{expense_id}/decision",
@@ -43,7 +47,7 @@ pub(super) fn router(shutdown: CancellationToken) -> Router<AppState> {
         )
         .route(
             "/expense/{organization_id}/review/{expense_id}/receipt/{file_id}",
-            get(receipt),
+            get(receipt).layer(from_fn(super::view::require_session)),
         )
         .layer(Extension(shutdown))
 }
@@ -119,13 +123,9 @@ async fn page(
     State(state): State<AppState>,
     Path(raw): Path<String>,
     session: AuthSession,
-) -> Result<Response, StatusCode> {
+) -> Result<impl IntoResponse, StatusCode> {
     let id = organization_id(&raw)?;
-    let Some(user) = session.user else {
-        return Ok(
-            Redirect::to(&format!("/signin?next=%2Fexpense%2F{id}%2Freview%2F")).into_response(),
-        );
-    };
+    let user = session.user.ok_or(StatusCode::UNAUTHORIZED)?;
     organization(&state, id).await?;
     if !queue_access(&state, id, user.id)
         .await
@@ -134,11 +134,7 @@ async fn page(
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    Ok((
-        [(header::CACHE_CONTROL, "private, no-store")],
-        super::view::bootstrap().await,
-    )
-        .into_response())
+    Ok(super::view::bootstrap().await)
 }
 
 async fn authorized_request(

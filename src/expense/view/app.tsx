@@ -2,12 +2,12 @@ import { fromJsonString } from "@bufbuild/protobuf";
 import type { Handle } from "@remix-run/component";
 import { OrganizationEventSchema } from "../../../target/proto/monkesto/organization/organization_pb";
 import { applyOrganizationEvent, type Organization } from "./discovery-state";
+import { checkExpenseSession, redirectToSignIn } from "./session";
 
 export function ExpenseApp(handle: Handle) {
   const organizations = new Map<string, Organization>();
   let source: EventSource | undefined;
   let loading = true;
-  let signedOut = false;
   let status = "Loading your organizations…";
 
   function connect() {
@@ -22,7 +22,6 @@ export function ExpenseApp(handle: Handle) {
     feed.addEventListener("open", () => {
       organizations.clear();
       loading = true;
-      signedOut = false;
       status = "Loading your organizations…";
       handle.update();
     });
@@ -31,9 +30,8 @@ export function ExpenseApp(handle: Handle) {
       feed.close();
       organizations.clear();
       loading = false;
-      signedOut = true;
-      status = "Your session ended. Sign in to continue.";
       handle.update();
+      redirectToSignIn();
     });
     for (const kind of ["Created", "Deleted", "MemberAdded", "MemberRemoved", "MemberRoleChanged"]) {
       feed.addEventListener(kind, raw => {
@@ -58,8 +56,8 @@ export function ExpenseApp(handle: Handle) {
       organizations.clear();
       if (feed.readyState === EventSource.CLOSED) {
         loading = false;
-        signedOut = true;
-        status = "Could not open Expense. Sign in or reload to try again.";
+        status = "Could not open Expense. Reload to try again.";
+        void checkExpenseSession(handle.signal);
       } else {
         loading = true;
         status = "Connection interrupted. Reconnecting…";
@@ -82,7 +80,6 @@ export function ExpenseApp(handle: Handle) {
         <a href="/organization/" className="expense-nav">Manage organizations</a>
       </header>
       {status && <p role="status">{status}</p>}
-      {signedOut && <a href="/signin?next=%2Fexpense%2F" className="underline">Sign in to Monkesto</a>}
       {!loading && choices.length > 0 && <section className="expense-panel space-y-4">
         <h2>Choose an organization</h2>
         <ul className="space-y-3">{choices.map(org => <li key={org.id}>
