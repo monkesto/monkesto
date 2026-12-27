@@ -118,7 +118,7 @@ async fn landing(
     }
 
     let csrf = csrf(&auth.session).await?;
-    let title = format!("Request to join {}", organization.name);
+    let title = format!("Join {}", organization.name);
     Ok(theme_with_head(Some(&title), html! {}, html! {
         main class="mx-auto max-w-md space-y-5 px-4 py-12" {
             h1 class="text-2xl font-semibold" { (title) }
@@ -129,9 +129,9 @@ async fn landing(
                 }
                 @if let Some(user) = &auth.user {
                     p class="w-full text-sm" { "Signed in as " (user.email) }
-                    button type="submit" class=(BUTTON) name="action" value="join" { "Request membership and continue" }
+                    button type="submit" class=(BUTTON) name="action" value="join" { "Join and continue" }
                 } @else {
-                    p class="w-full text-sm" { "Sign in or create an account to request membership and continue." }
+                    p class="w-full text-sm" { "Sign in or create an account to join and continue." }
                     button type="submit" class=(BUTTON) name="action" value="signin" { "Sign in" }
                     button type="submit" class="rounded-md border px-4 py-2" name="action" value="signup" { "Create an account" }
                 }
@@ -173,7 +173,7 @@ async fn start(
 
     let join_code_id = JoinCodeId::parse(&code).map_err(web_error)?;
     if let Some(user) = &auth.user {
-        return request_membership(
+        return join_organization(
             &state,
             &auth.session,
             user.id,
@@ -254,9 +254,9 @@ async fn resume(
         );
     }
     let csrf = csrf(&auth.session).await?;
-    // The original form authorized the request. Returning from sign-in stays read-only.
+    // The original form authorized the join. Returning from sign-in stays read-only.
     Ok(theme_with_head(
-        Some("Requesting membership"),
+        Some("Joining organization"),
         html! {},
         html! {
             main class="mx-auto max-w-md px-4 py-12" {
@@ -288,7 +288,7 @@ async fn complete(
         .user
         .as_ref()
         .ok_or_else(|| web_error(StatusCode::UNAUTHORIZED))?;
-    request_membership(
+    join_organization(
         &state,
         &auth.session,
         user.id,
@@ -298,7 +298,7 @@ async fn complete(
     .await
 }
 
-async fn request_membership(
+async fn join_organization(
     state: &AppState,
     session: &Session,
     user_id: UserId,

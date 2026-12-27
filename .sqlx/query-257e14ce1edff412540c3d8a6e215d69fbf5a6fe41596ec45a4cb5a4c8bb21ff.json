@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE organization_members SET roles = $3 WHERE organization_id = $1 AND member_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "257e14ce1edff412540c3d8a6e215d69fbf5a6fe41596ec45a4cb5a4c8bb21ff"
+}

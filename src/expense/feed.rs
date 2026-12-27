@@ -1,6 +1,5 @@
 use super::{
-    DepartmentId, admin_access, current_member, event::ExpenseSettingsEvent,
-    store::OrganizationExpenseStore,
+    DepartmentId, admin_access, event::ExpenseSettingsEvent, store::OrganizationExpenseStore,
 };
 use crate::AppState;
 use crate::authn::{AuthSession, UserId};
@@ -62,16 +61,11 @@ async fn events(
             move || {
                 let service = state.organization_service.clone();
                 async move {
-                    let roles = service.member_roles(organization_id).await?;
-                    if admin_access(organization_id, roles.get(&user.id).copied()).is_none() {
+                    let members = service.members(organization_id).await?;
+                    if !admin_access(organization_id, members.get(&user.id)) {
                         return Ok(None);
                     }
-                    Ok(Some(
-                        roles
-                            .into_iter()
-                            .filter_map(|(id, role)| current_member(Some(role)).then_some(id))
-                            .collect(),
-                    ))
+                    Ok(Some(members.into_keys().collect()))
                 }
             },
             move |ids| {
@@ -346,9 +340,17 @@ mod scope_tests {
     #[test]
     fn department_access_requires_organization_admin() {
         let org = OrganizationId::new();
-        assert!(admin_access(org, Some(MembershipRole::Admin)).is_some());
-        assert!(admin_access(org, Some(MembershipRole::Member)).is_none());
-        assert!(admin_access(org, Some(MembershipRole::Pending)).is_none());
-        assert!(admin_access(org, None).is_none());
+        let admin = crate::organization::Membership {
+            roles: [MembershipRole::Member, MembershipRole::Admin]
+                .into_iter()
+                .collect(),
+        };
+        assert!(admin_access(org, Some(&admin)));
+
+        assert!(!admin_access(
+            org,
+            Some(&crate::organization::Membership::default())
+        ));
+        assert!(!admin_access(org, None));
     }
 }

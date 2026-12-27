@@ -1,5 +1,9 @@
 //! Read authorization is evaluated against current event-derived state, including on replay.
-use super::{InviteId, MembershipRole, OrganizationId, event::OrganizationEvent};
+use super::{
+    InviteId, Membership, MembershipRole, OrganizationId,
+    event::{MemberEvent, OrganizationEvent},
+    member::apply_membership_event,
+};
 use crate::{authn::UserId, email::Email};
 use disintegrate_postgres::PgEventId;
 use sha2::{Digest, Sha256};
@@ -9,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 pub(super) struct Access {
     pub revision: PgEventId,
     active: HashSet<OrganizationId>,
-    memberships: HashMap<OrganizationId, MembershipRole>,
+    memberships: HashMap<OrganizationId, Membership>,
     owns: HashSet<OrganizationId>,
     own_invites: HashSet<(OrganizationId, InviteId)>,
     pending: HashSet<(OrganizationId, InviteId)>,
@@ -36,25 +40,12 @@ impl Access {
                 OrganizationEvent::Deleted { .. } => {
                     access.active.remove(&org);
                     let owned = access.owns.remove(&org);
-                    if access.memberships.contains_key(&org)
+                    if access.memberships.remove(&org).is_some()
                         || owned
                         || access.own_invites.iter().any(|(o, _)| *o == org)
                     {
                         access.revision = *id;
                     }
-                }
-                OrganizationEvent::MemberAdded {
-                    member_id, role, ..
-                }
-                | OrganizationEvent::MemberRoleChanged {
-                    member_id, role, ..
-                } if *member_id == user => {
-                    access.memberships.insert(org, *role);
-                    access.revision = *id;
-                }
-                OrganizationEvent::MemberRemoved { member_id, .. } if *member_id == user => {
-                    access.memberships.remove(&org);
-                    access.revision = *id;
                 }
                 OrganizationEvent::OwnerAdded { owner_id, .. } if *owner_id == user => {
                     access.owns.insert(org);
@@ -89,7 +80,18 @@ impl Access {
                     access.pending.remove(&(org, *invite_id));
                     access.revision = *id;
                 }
-                _ => {}
+                _ => {
+                    if let Ok(event) = MemberEvent::try_from(event.clone())
+                        && event.member_id() == user
+                    {
+                        let mut membership = access.memberships.remove(&org);
+                        apply_membership_event(&mut membership, event);
+                        if let Some(membership) = membership {
+                            access.memberships.insert(org, membership);
+                        }
+                        access.revision = *id;
+                    }
+                }
             }
         }
         if global {
@@ -112,20 +114,23 @@ impl Access {
         if !self.active.contains(&org) {
             return false;
         }
-        let role = self.memberships.get(&org);
-        if role == Some(&MembershipRole::Admin) {
+        let member = self.memberships.get(&org);
+        if member.is_some_and(|member| member.has_role(MembershipRole::Admin)) {
             return true;
         }
         match event {
             OrganizationEvent::Created { .. } | OrganizationEvent::Deleted { .. } => {
-                role.is_some()
+                member.is_some()
                     || self.owns.contains(&org)
                     || self.pending.iter().any(|(o, _)| *o == org)
             }
             OrganizationEvent::MemberAdded { member_id, .. }
             | OrganizationEvent::MemberRemoved { member_id, .. }
+            | OrganizationEvent::LegacyMemberAdded { member_id, .. }
+            | OrganizationEvent::RoleAssigned { member_id, .. }
+            | OrganizationEvent::RoleUnassigned { member_id, .. }
             | OrganizationEvent::MemberRoleChanged { member_id, .. } => {
-                self.owns.contains(&org) || (role.is_some() && *member_id == user)
+                self.owns.contains(&org) || (member.is_some() && *member_id == user)
             }
             OrganizationEvent::OwnerAdded { .. } | OrganizationEvent::OwnerRemoved { .. } => {
                 self.owns.contains(&org)
@@ -163,6 +168,15 @@ pub(super) fn organization_id(event: &OrganizationEvent) -> OrganizationId {
             organization_id, ..
         }
         | OrganizationEvent::MemberAdded {
+            organization_id, ..
+        }
+        | OrganizationEvent::LegacyMemberAdded {
+            organization_id, ..
+        }
+        | OrganizationEvent::RoleAssigned {
+            organization_id, ..
+        }
+        | OrganizationEvent::RoleUnassigned {
             organization_id, ..
         }
         | OrganizationEvent::MemberRemoved {
@@ -224,10 +238,10 @@ mod tests {
             }
         }
         fn member(&self, user: UserId, role: MembershipRole) -> OrganizationEvent {
-            OrganizationEvent::MemberAdded {
+            OrganizationEvent::LegacyMemberAdded {
                 organization_id: self.org,
                 member_id: user,
-                role,
+                role: Some(role),
                 authority: self.authority,
                 timestamp: self.time,
             }
@@ -237,7 +251,7 @@ mod tests {
                 organization_id: self.org,
                 invitee_email: email,
                 invite_id: id,
-                role: MembershipRole::Admin,
+                roles: [MembershipRole::Admin].into_iter().collect(),
                 authority: self.authority,
                 timestamp: self.time,
             }
@@ -271,10 +285,33 @@ mod tests {
         assert_eq!(visible, [1, 4]);
         assert_eq!(access.revision, 4);
         let mut history = history;
-        history.push((5, f.member(f.user, MembershipRole::Admin)));
+        history.push((
+            5,
+            OrganizationEvent::RoleAssigned {
+                organization_id: f.org,
+                member_id: f.user,
+                role: MembershipRole::Admin,
+                authority: f.authority,
+                timestamp: f.time,
+            },
+        ));
         let access = f.access(&history);
         assert!(history.iter().all(|(_, e)| access.visible(e, f.user)));
         assert_eq!(access.revision, 5);
+        history.push((
+            6,
+            OrganizationEvent::RoleUnassigned {
+                organization_id: f.org,
+                member_id: f.user,
+                role: MembershipRole::Admin,
+                authority: f.authority,
+                timestamp: f.time,
+            },
+        ));
+        let access = f.access(&history);
+        assert_eq!(access.revision, 6);
+        assert!(!access.visible(&history[2].1, f.user));
+        assert!(access.visible(&history[3].1, f.user));
     }
 
     #[test]
@@ -358,7 +395,7 @@ mod tests {
                     organization_id: f.org,
                     invite_id: invite,
                     invitee_id: f.user,
-                    role: MembershipRole::Member,
+                    roles: [MembershipRole::Member].into_iter().collect(),
                     authority: f.authority,
                     timestamp: f.time,
                 },

@@ -49,13 +49,11 @@ mod member;
 mod ownership;
 mod view;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MembershipRole {
-    #[default]
     Member,
     Admin,
-    Pending,
 }
 
 impl MembershipRole {
@@ -63,8 +61,20 @@ impl MembershipRole {
         match self {
             Self::Member => "member",
             Self::Admin => "admin",
-            Self::Pending => "pending",
         }
+    }
+}
+
+pub type MembershipRoles = std::collections::BTreeSet<MembershipRole>;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Membership {
+    pub roles: MembershipRoles,
+}
+
+impl Membership {
+    pub fn has_role(&self, role: MembershipRole) -> bool {
+        self.roles.contains(&role)
     }
 }
 
@@ -137,6 +147,8 @@ pub enum OrganizationError {
     JoinCodeConflict,
     #[error("organization administration requires appropriate permissions")]
     AuthorityError(()),
+    #[error("The user {0} is not a member of this organization.")]
+    MemberNotFound(UserId),
     #[error("Only active organization members can be owners.")]
     OwnershipRequiresMembership,
     #[error("Add another owner before removing the last owner.")]
@@ -178,7 +190,7 @@ impl IntoResponse for OrganizationError {
                 "Id collision, try again.",
             )
                 .into_response(),
-            OrganizationNotFound(_) | InviteNotFound(_) => {
+            OrganizationNotFound(_) | InviteNotFound(_) | MemberNotFound(_) => {
                 (StatusCode::CONFLICT, "tried to fetch an invalid resource").into_response()
             }
             JoinCodeUnavailable => (StatusCode::NOT_FOUND, self.to_string()).into_response(),
@@ -218,6 +230,21 @@ impl From<DecisionError<OrganizationError>> for OrganizationError {
             DecisionError::StateStore(e) => Self::DisintegrateState(e),
             DecisionError::Domain(e) => e,
         }
+    }
+}
+
+fn is_concurrency_error<E>(error: &DecisionError<E>) -> bool {
+    use disintegrate_postgres::Error;
+    let source = match error {
+        DecisionError::StateStore(source) | DecisionError::EventStore(source) => source,
+        DecisionError::Domain(_) => return false,
+    };
+    match source.downcast_ref::<Error>() {
+        Some(Error::Concurrency) => true,
+        Some(Error::Database(error)) => error
+            .as_database_error()
+            .is_some_and(|error| error.code().as_deref() == Some("40001")),
+        _ => false,
     }
 }
 
@@ -441,7 +468,7 @@ impl Decision for CreateOrganization {
                 organization_id: self.organization_id,
                 invitee_email: self.admin_email.clone(),
                 invite_id: self.invite_id,
-                role: MembershipRole::Admin,
+                roles: MembershipRoles::from([MembershipRole::Admin]),
                 authority: self.authority,
                 timestamp: self.timestamp,
             },
@@ -575,11 +602,17 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
             OrganizationEvent::MemberAdded {
                 organization_id,
                 member_id,
+                ..
+            } => {
+                insert_member(&conn, organization_id, member_id, None).await?;
+            }
+            OrganizationEvent::LegacyMemberAdded {
+                organization_id,
+                member_id,
                 role,
                 ..
             } => {
-                sqlx::query!("INSERT INTO organization_members (organization_id, member_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", organization_id as OrganizationId, member_id as UserId, role.as_str())
-                    .execute(&conn).await?;
+                insert_member(&conn, organization_id, member_id, role).await?;
             }
             OrganizationEvent::MemberRoleChanged {
                 organization_id,
@@ -587,14 +620,42 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 role,
                 ..
             } => {
+                let roles: Vec<_> = role
+                    .into_iter()
+                    .map(|role| role.as_str().to_owned())
+                    .collect();
                 sqlx::query!(
-                    "UPDATE organization_members SET role = $3 WHERE organization_id = $1 AND member_id = $2",
+                    "UPDATE organization_members SET roles = $3 WHERE organization_id = $1 AND member_id = $2",
+                    organization_id as OrganizationId,
+                    member_id as UserId,
+                    &roles,
+                ).execute(&conn).await?;
+            }
+            OrganizationEvent::RoleAssigned {
+                organization_id,
+                member_id,
+                role,
+                ..
+            } => {
+                sqlx::query!(
+                    "UPDATE organization_members SET roles = array_append(roles, $3) WHERE organization_id = $1 AND member_id = $2 AND NOT ($3 = ANY(roles))",
                     organization_id as OrganizationId,
                     member_id as UserId,
                     role.as_str(),
-                )
-                .execute(&conn)
-                .await?;
+                ).execute(&conn).await?;
+            }
+            OrganizationEvent::RoleUnassigned {
+                organization_id,
+                member_id,
+                role,
+                ..
+            } => {
+                sqlx::query!(
+                    "UPDATE organization_members SET roles = array_remove(roles, $3) WHERE organization_id = $1 AND member_id = $2",
+                    organization_id as OrganizationId,
+                    member_id as UserId,
+                    role.as_str(),
+                ).execute(&conn).await?;
             }
             OrganizationEvent::InvitationAccepted {
                 organization_id,
@@ -626,6 +687,25 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
 
         Ok(())
     }
+}
+
+async fn insert_member(
+    pool: &PgPool,
+    organization_id: OrganizationId,
+    member_id: UserId,
+    legacy_role: Option<MembershipRole>,
+) -> Result<(), sqlx::Error> {
+    let roles: Vec<_> = legacy_role
+        .into_iter()
+        .map(|role| role.as_str().to_owned())
+        .collect();
+    sqlx::query!(
+        "INSERT INTO organization_members (organization_id, member_id, roles) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        organization_id as OrganizationId,
+        member_id as UserId,
+        &roles,
+    ).execute(pool).await?;
+    Ok(())
 }
 
 pub(crate) async fn event_listener(
@@ -670,8 +750,8 @@ mod admin_tests {
         assert_eq!(events.len(), 2);
         assert!(matches!(events[0], OrganizationEvent::Created { .. }));
         assert!(matches!(events[1], OrganizationEvent::UserInvitedByEmail {
-            ref invitee_email, role: MembershipRole::Admin, ..
-        } if *invitee_email == admin_email));
+            ref invitee_email, ref roles, ..
+        } if *invitee_email == admin_email && *roles == MembershipRoles::from([MembershipRole::Admin])));
         for event in events {
             let stored = StoredOrganizationEvent::from(event.clone());
             assert_eq!(OrganizationEvent::try_from(stored).unwrap(), event);
@@ -689,7 +769,7 @@ mod admin_tests {
             organization_id,
             invite_id,
             invitee_id: UserId::new(),
-            role: MembershipRole::Member,
+            roles: MembershipRoles::from([MembershipRole::Member]),
             global_admin: false,
             authority,
             timestamp: timestamp(),
@@ -698,7 +778,7 @@ mod admin_tests {
             organization_id,
             invite_id,
             invitee_email: Email::try_new("new@example.com".to_owned()).unwrap(),
-            role: MembershipRole::Member,
+            roles: MembershipRoles::from([MembershipRole::Member]),
             global_admin: false,
             authority,
             timestamp: timestamp(),
@@ -723,11 +803,15 @@ mod admin_tests {
             let allowed = global_admin || role == Some(MembershipRole::Admin);
             let mut state = by_id.state_query();
             state.0.status = Status::Valid;
-            state.2.role = role;
+            state.2.membership = role.map(|role| Membership {
+                roles: MembershipRoles::from([role]),
+            });
             assert_eq!(by_id.process(&state).is_ok(), allowed);
             let mut state = by_email.state_query();
             state.0.status = Status::Valid;
-            state.2.role = role;
+            state.2.membership = role.map(|role| Membership {
+                roles: MembershipRoles::from([role]),
+            });
             assert_eq!(by_email.process(&state).is_ok(), allowed);
             state.1.status = InvitationStatus::Active;
             assert_eq!(revoke.process(&state).is_ok(), allowed);

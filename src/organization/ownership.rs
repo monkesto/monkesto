@@ -1,6 +1,10 @@
+use super::commands::RoleSelection;
 use super::event::{OrganizationEvent, OwnershipEvent};
-use super::member::MemberState;
-use super::{MembershipRole, OrganizationError, OrganizationId, OrganizationState};
+use super::member::MembershipState;
+use super::{
+    MembershipRole, MembershipRoles, OrganizationError, OrganizationId, OrganizationService,
+    OrganizationState, is_concurrency_error,
+};
 use crate::AppState;
 use crate::authn::{ADMINS, AuthSession, UserId, get_user};
 use crate::authority::{Actor, Authority};
@@ -8,6 +12,7 @@ use crate::time::{DefaultTimeProvider, TimeProvider, Timestamp};
 use axum::extract::{Form, Path, State};
 use axum::http::StatusCode;
 use disintegrate::{Decision, StateMutate, StateQuery};
+use disintegrate_postgres::PgEventId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -69,14 +74,14 @@ struct ChangeOwner {
 
 impl Decision for ChangeOwner {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, Owners, MemberState);
+    type StateQuery = (OrganizationState, Owners, MembershipState);
     type Error = OrganizationError;
 
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
             Owners::new(self.organization_id),
-            MemberState::new(self.organization_id, self.owner_id),
+            MembershipState::new(self.organization_id, self.owner_id),
         )
     }
 
@@ -95,10 +100,7 @@ impl Decision for ChangeOwner {
                 if !self.site_admin && !owners.contains(self.actor) {
                     return Err(OrganizationError::AuthorityError(()));
                 }
-                if !matches!(
-                    member.role,
-                    Some(MembershipRole::Member | MembershipRole::Admin)
-                ) {
+                if member.membership.is_none() {
                     return Err(OrganizationError::OwnershipRequiresMembership);
                 }
                 if owners.contains(self.owner_id) {
@@ -159,35 +161,53 @@ pub(super) async fn change_owner(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-enum AssignableRole {
-    Member,
-    Admin,
+pub(super) enum RoleAction {
+    #[default]
+    Assign,
+    Unassign,
 }
 
 #[derive(Deserialize)]
-pub(super) struct RoleForm {
-    role: AssignableRole,
+#[serde(untagged)]
+pub(super) enum RoleForm {
+    Set {
+        roles: RoleSelection,
+    },
+    Single {
+        role: MembershipRole,
+        #[serde(default)]
+        action: RoleAction,
+    },
 }
 
-struct AssignOwnRole {
+#[derive(Clone)]
+enum RoleChange {
+    Assign(MembershipRole),
+    Unassign(MembershipRole),
+    Set(MembershipRoles),
+}
+
+#[derive(Clone)]
+struct ChangeMemberRole {
     organization_id: OrganizationId,
-    actor: UserId,
-    role: MembershipRole,
+    member_id: UserId,
+    authority: Authority,
     timestamp: Timestamp,
+    change: RoleChange,
 }
 
-impl Decision for AssignOwnRole {
+impl Decision for ChangeMemberRole {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, Owners, MemberState);
+    type StateQuery = (OrganizationState, Owners, MembershipState);
     type Error = OrganizationError;
 
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
             Owners::new(self.organization_id),
-            MemberState::new(self.organization_id, self.actor),
+            MembershipState::new(self.organization_id, self.member_id),
         )
     }
 
@@ -200,25 +220,101 @@ impl Decision for AssignOwnRole {
                 self.organization_id,
             ));
         }
-        if !owners.contains(self.actor) {
+        if !self
+            .authority
+            .user_id()
+            .is_some_and(|user| owners.contains(user))
+        {
             return Err(OrganizationError::AuthorityError(()));
         }
-        if !matches!(
-            member.role,
-            Some(MembershipRole::Member | MembershipRole::Admin)
-        ) {
-            return Err(OrganizationError::OwnershipRequiresMembership);
+        let membership = member
+            .membership
+            .as_ref()
+            .ok_or(OrganizationError::MemberNotFound(self.member_id))?;
+        let current = &membership.roles;
+        let desired = match &self.change {
+            RoleChange::Assign(role) => {
+                let mut roles = current.clone();
+                roles.insert(*role);
+                roles
+            }
+            RoleChange::Unassign(role) => {
+                let mut roles = current.clone();
+                roles.remove(role);
+                roles
+            }
+            RoleChange::Set(roles) => roles.clone(),
+        };
+        let removed = current
+            .difference(&desired)
+            .map(|&role| OrganizationEvent::RoleUnassigned {
+                organization_id: self.organization_id,
+                member_id: self.member_id,
+                role,
+                authority: self.authority,
+                timestamp: self.timestamp,
+            });
+        let added = desired
+            .difference(current)
+            .map(|&role| OrganizationEvent::RoleAssigned {
+                organization_id: self.organization_id,
+                member_id: self.member_id,
+                role,
+                authority: self.authority,
+                timestamp: self.timestamp,
+            });
+        Ok(removed.chain(added).collect())
+    }
+}
+
+impl OrganizationService {
+    pub async fn assign_role(
+        &self,
+        organization_id: OrganizationId,
+        member_id: UserId,
+        role: MembershipRole,
+        authority: Authority,
+        timestamp: Timestamp,
+    ) -> Result<Option<PgEventId>, OrganizationError> {
+        self.change_member_role(ChangeMemberRole {
+            organization_id,
+            member_id,
+            authority,
+            timestamp,
+            change: RoleChange::Assign(role),
+        })
+        .await
+    }
+
+    pub async fn unassign_role(
+        &self,
+        organization_id: OrganizationId,
+        member_id: UserId,
+        role: MembershipRole,
+        authority: Authority,
+        timestamp: Timestamp,
+    ) -> Result<Option<PgEventId>, OrganizationError> {
+        self.change_member_role(ChangeMemberRole {
+            organization_id,
+            member_id,
+            authority,
+            timestamp,
+            change: RoleChange::Unassign(role),
+        })
+        .await
+    }
+
+    async fn change_member_role(
+        &self,
+        decision: ChangeMemberRole,
+    ) -> Result<Option<PgEventId>, OrganizationError> {
+        loop {
+            match self.decision_maker.make(decision.clone()).await {
+                Ok(events) => return Ok(events.last().map(|event| event.id())),
+                Err(error) if is_concurrency_error(&error) => continue,
+                Err(error) => return Err(error.into()),
+            }
         }
-        if member.role == Some(self.role) {
-            return Ok(Vec::new());
-        }
-        Ok(vec![OrganizationEvent::MemberRoleChanged {
-            organization_id: self.organization_id,
-            member_id: self.actor,
-            role: self.role,
-            authority: Authority::Direct(Actor::User(self.actor)),
-            timestamp: self.timestamp,
-        }])
     }
 }
 
@@ -230,22 +326,40 @@ pub(super) async fn assign_own_role(
 ) -> Result<StatusCode, OrganizationError> {
     let actor = get_user(session)?;
     let organization_id = organization_id.parse()?;
-    let role = match form.role {
-        AssignableRole::Member => MembershipRole::Member,
-        AssignableRole::Admin => MembershipRole::Admin,
-    };
+    let authority = Authority::Direct(Actor::User(actor.id));
+    let timestamp = DefaultTimeProvider.get_time();
     let service = state.organization_service;
-    let events = service
-        .decision_maker
-        .make(AssignOwnRole {
-            organization_id,
-            actor: actor.id,
+    let event_id = match form {
+        RoleForm::Set { roles } => {
+            service
+                .change_member_role(ChangeMemberRole {
+                    organization_id,
+                    member_id: actor.id,
+                    authority,
+                    timestamp,
+                    change: RoleChange::Set(roles.into()),
+                })
+                .await?
+        }
+        RoleForm::Single {
             role,
-            timestamp: DefaultTimeProvider.get_time(),
-        })
-        .await?;
-    if let Some(event) = events.last() {
-        service.wait_for(event.id()).await;
+            action: RoleAction::Assign,
+        } => {
+            service
+                .assign_role(organization_id, actor.id, role, authority, timestamp)
+                .await?
+        }
+        RoleForm::Single {
+            role,
+            action: RoleAction::Unassign,
+        } => {
+            service
+                .unassign_role(organization_id, actor.id, role, authority, timestamp)
+                .await?
+        }
+    };
+    if let Some(event_id) = event_id {
+        service.wait_for(event_id).await;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -293,14 +407,12 @@ mod tests {
                 OrganizationEvent::MemberAdded {
                     organization_id,
                     member_id: first,
-                    role: MembershipRole::Member,
                     authority,
                     timestamp,
                 },
                 OrganizationEvent::MemberAdded {
                     organization_id,
                     member_id: second,
-                    role: MembershipRole::Member,
                     authority,
                     timestamp,
                 },
@@ -321,10 +433,11 @@ mod tests {
                 .await?;
         }
         let self_assignment = decisions
-            .make(AssignOwnRole {
+            .make(ChangeMemberRole {
                 organization_id,
-                actor: first,
-                role: MembershipRole::Admin,
+                member_id: first,
+                authority: Authority::Direct(Actor::User(first)),
+                change: RoleChange::Assign(MembershipRole::Admin),
                 timestamp,
             })
             .await?;
@@ -360,19 +473,19 @@ mod tests {
         };
         let mut state = decision.state_query();
         state.0.status = Status::Valid;
-        state.2.role = Some(MembershipRole::Member);
+        state.2.membership = Some(crate::organization::Membership::default());
         assert!(matches!(
             decision.process(&state),
             Err(OrganizationError::AuthorityError(()))
         ));
 
         decision.site_admin = true;
-        state.2.role = Some(MembershipRole::Pending);
+        state.2.membership = None;
         assert!(matches!(
             decision.process(&state),
             Err(OrganizationError::OwnershipRequiresMembership)
         ));
-        state.2.role = Some(MembershipRole::Member);
+        state.2.membership = Some(crate::organization::Membership::default());
         let first = decision.process(&state).unwrap().remove(0);
         assert!(
             matches!(first, OrganizationEvent::OwnerAdded { owner_id, .. } if owner_id == decision.owner_id)
@@ -392,8 +505,8 @@ mod tests {
 
         let owner = decision.owner_id;
         decision.owner_id = UserId::new();
-        state.2 = MemberState::new(decision.organization_id, decision.owner_id);
-        state.2.role = Some(MembershipRole::Admin);
+        state.2 = MembershipState::new(decision.organization_id, decision.owner_id);
+        state.2.membership = Some(crate::organization::Membership::default());
         assert!(
             decision.process(&state).is_ok(),
             "a site admin can add a co-owner"
@@ -443,26 +556,51 @@ mod tests {
 
     #[test]
     fn self_assignment_requires_ownership_and_changes_only_the_role() {
-        let decision = AssignOwnRole {
+        let owner = UserId::new();
+        let mut decision = ChangeMemberRole {
             organization_id: OrganizationId::new(),
-            actor: UserId::new(),
-            role: MembershipRole::Admin,
+            member_id: owner,
+            authority: Authority::Direct(Actor::User(owner)),
+            change: RoleChange::Assign(MembershipRole::Admin),
             timestamp: timestamp(),
         };
         let mut state = decision.state_query();
         state.0.status = Status::Valid;
-        state.2.role = Some(MembershipRole::Member);
+        state.2.membership = Some(crate::organization::Membership::default());
         assert!(matches!(
             decision.process(&state),
             Err(OrganizationError::AuthorityError(()))
         ));
-        state.1.users.insert(decision.actor);
+        state.1.users.insert(owner);
         let events = decision.process(&state).unwrap();
-        assert!(
-            matches!(&events[..], [OrganizationEvent::MemberRoleChanged {
+        assert!(matches!(&events[..], [OrganizationEvent::RoleAssigned {
             member_id, role: MembershipRole::Admin, authority, ..
-        }] if *member_id == decision.actor && authority.user_id() == Some(decision.actor))
-        );
+        }] if *member_id == owner && authority.user_id() == Some(owner)));
+        state
+            .2
+            .mutate(super::super::event::MemberEvent::try_from(events[0].clone()).unwrap());
+        assert!(decision.process(&state).unwrap().is_empty());
+        decision.change = RoleChange::Set(MembershipRoles::from([MembershipRole::Member]));
+        let events = decision.process(&state).unwrap();
+        assert!(matches!(
+            &events[..],
+            [
+                OrganizationEvent::RoleUnassigned {
+                    role: MembershipRole::Admin,
+                    ..
+                },
+                OrganizationEvent::RoleAssigned {
+                    role: MembershipRole::Member,
+                    ..
+                },
+            ]
+        ));
+        for event in events {
+            state
+                .2
+                .mutate(super::super::event::MemberEvent::try_from(event).unwrap());
+        }
+        assert!(decision.process(&state).unwrap().is_empty());
         assert_eq!(state.1.users.len(), 1);
     }
 }

@@ -11,7 +11,7 @@ mod view;
 use crate::{
     AppState, id,
     id::Ident,
-    organization::{MembershipRole, OrganizationId},
+    organization::{Membership, MembershipRole, OrganizationId},
 };
 use axum::{
     Router,
@@ -51,34 +51,25 @@ async fn require_admin(
     organization_id: crate::organization::OrganizationId,
     user_id: crate::authn::UserId,
 ) -> Result<(), axum::http::StatusCode> {
-    admin_access(
-        organization_id,
-        state
-            .organization_service
-            .membership(organization_id, user_id)
-            .await
-            .map_err(|error| {
-                crate::tracing::error!(%error, "failed to check expense membership");
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR
-            })?,
-    )
-    .map(|_| ())
-    .ok_or(axum::http::StatusCode::FORBIDDEN)
+    let membership = state
+        .organization_service
+        .membership(organization_id, user_id)
+        .await
+        .map_err(|error| {
+            crate::tracing::error!(%error, "failed to check expense membership");
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    admin_access(organization_id, membership.as_ref())
+        .then_some(())
+        .ok_or(axum::http::StatusCode::FORBIDDEN)
 }
 
-fn admin_access(org: OrganizationId, role: Option<MembershipRole>) -> Option<MembershipRole> {
-    eligible_membership(org, role).filter(|role| *role == MembershipRole::Admin)
+fn admin_access(org: OrganizationId, membership: Option<&Membership>) -> bool {
+    organization_enabled(org)
+        && membership.is_some_and(|member| member.has_role(MembershipRole::Admin))
 }
 
-/// Expense's eligibility policy. All organizations currently have Expense enabled.
-/// Future availability checks belong here, with their revision included in access keys.
-fn eligible_membership(
-    _organization_id: crate::organization::OrganizationId,
-    role: Option<crate::organization::MembershipRole>,
-) -> Option<crate::organization::MembershipRole> {
-    role
-}
-
-fn current_member(role: Option<MembershipRole>) -> bool {
-    matches!(role, Some(MembershipRole::Admin | MembershipRole::Member))
+/// All organizations currently have Expense enabled.
+fn organization_enabled(_organization_id: OrganizationId) -> bool {
+    true
 }

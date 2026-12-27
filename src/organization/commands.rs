@@ -5,7 +5,9 @@ use crate::authority::{Actor, Authority};
 use crate::email::Email;
 use crate::name::Name;
 use crate::organization::invitation::{InvitationKind, verify_direct_invite};
-use crate::organization::{InviteId, OrganizationError, OrganizationId};
+use crate::organization::{
+    InviteId, MembershipRole, MembershipRoles, OrganizationError, OrganizationId,
+};
 use crate::theme::theme_with_head;
 use crate::time::{DefaultTimeProvider, TimeProvider};
 use axum::Form;
@@ -52,7 +54,28 @@ pub struct InviteOrganizationMemberForm {
     organization_id: String,
     invitee_email: String,
     #[serde(default)]
-    role: super::MembershipRole,
+    role: RoleSelection,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RoleSelection {
+    None,
+    #[default]
+    Member,
+    Admin,
+    Both,
+}
+
+impl From<RoleSelection> for MembershipRoles {
+    fn from(selection: RoleSelection) -> Self {
+        match selection {
+            RoleSelection::None => Self::new(),
+            RoleSelection::Member => Self::from([MembershipRole::Member]),
+            RoleSelection::Admin => Self::from([MembershipRole::Admin]),
+            RoleSelection::Both => Self::from([MembershipRole::Member, MembershipRole::Admin]),
+        }
+    }
 }
 
 pub async fn invite_user(
@@ -71,7 +94,7 @@ pub async fn invite_user(
             organization_id,
             InviteId::new(),
             invitee_email,
-            form.role,
+            form.role.into(),
             Authority::Direct(Actor::User(user_id)),
             DefaultTimeProvider.get_time(),
         )

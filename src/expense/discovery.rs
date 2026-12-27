@@ -2,7 +2,7 @@
 use crate::{
     AppState,
     authn::{AuthSession, UserId},
-    organization::{MembershipRole, OrganizationId, event::OrganizationEvent},
+    organization::{OrganizationId, event::OrganizationEvent},
 };
 use axum::{
     Router,
@@ -17,16 +17,13 @@ use axum::{
 use disintegrate_postgres::PgEventId;
 use futures_util::{StreamExt, TryStreamExt};
 use prost_reflect::{DescriptorPool, DynamicMessage};
-use std::{
-    collections::{HashMap, HashSet},
-    time::Duration,
-};
+use std::{collections::HashSet, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 struct Discovery {
     active: HashSet<OrganizationId>,
-    roles: HashMap<OrganizationId, MembershipRole>,
+    memberships: HashSet<OrganizationId>,
     revision: PgEventId,
 }
 impl Discovery {
@@ -43,31 +40,36 @@ impl Discovery {
                     organization_id, ..
                 } => {
                     state.active.remove(organization_id);
-                    if state.roles.contains_key(organization_id) {
+                    if state.memberships.remove(organization_id) {
                         state.revision = *id;
                     }
                 }
                 OrganizationEvent::MemberAdded {
                     organization_id,
                     member_id,
-                    role,
                     ..
                 }
-                | OrganizationEvent::MemberRoleChanged {
+                | OrganizationEvent::LegacyMemberAdded {
                     organization_id,
                     member_id,
-                    role,
                     ..
                 } if *member_id == user => {
-                    state.roles.insert(*organization_id, *role);
+                    state.memberships.insert(*organization_id);
                     state.revision = *id;
+                }
+                OrganizationEvent::MemberRoleChanged { member_id, .. }
+                | OrganizationEvent::RoleAssigned { member_id, .. }
+                | OrganizationEvent::RoleUnassigned { member_id, .. }
+                    if *member_id == user =>
+                {
+                    state.revision = *id
                 }
                 OrganizationEvent::MemberRemoved {
                     organization_id,
                     member_id,
                     ..
                 } if *member_id == user => {
-                    state.roles.remove(organization_id);
+                    state.memberships.remove(organization_id);
                     state.revision = *id;
                 }
                 _ => {}
@@ -77,7 +79,8 @@ impl Discovery {
     }
     fn eligible(&self, org: OrganizationId) -> bool {
         self.active.contains(&org)
-            && super::eligible_membership(org, self.roles.get(&org).copied()).is_some()
+            && super::organization_enabled(org)
+            && self.memberships.contains(&org)
     }
     fn visible(&self, event: &OrganizationEvent, user: UserId) -> bool {
         match event {
@@ -88,6 +91,21 @@ impl Discovery {
                 organization_id, ..
             } => self.eligible(*organization_id),
             OrganizationEvent::MemberAdded {
+                organization_id,
+                member_id,
+                ..
+            }
+            | OrganizationEvent::LegacyMemberAdded {
+                organization_id,
+                member_id,
+                ..
+            }
+            | OrganizationEvent::RoleAssigned {
+                organization_id,
+                member_id,
+                ..
+            }
+            | OrganizationEvent::RoleUnassigned {
                 organization_id,
                 member_id,
                 ..
@@ -211,11 +229,10 @@ mod tests {
                 timestamp: self.time,
             }
         }
-        fn added(&self, role: MembershipRole) -> OrganizationEvent {
+        fn added(&self) -> OrganizationEvent {
             OrganizationEvent::MemberAdded {
                 organization_id: self.org,
                 member_id: self.user,
-                role,
                 authority: self.authority,
                 timestamp: self.time,
             }
@@ -245,52 +262,46 @@ mod tests {
             organization_id: f.org,
             invite_id: InviteId::new(),
             invitee_email: Email::try_new("private@example.com").unwrap(),
-            role: MembershipRole::Member,
+            roles: Default::default(),
             authority: f.authority,
             timestamp: f.time,
         };
-        for role in [
-            MembershipRole::Member,
-            MembershipRole::Admin,
-            MembershipRole::Pending,
-        ] {
-            let history = vec![
-                (1, f.created()),
-                (2, other.created()),
-                (3, other.added(MembershipRole::Admin)),
-                (4, invitation.clone()),
-                (5, f.added(role)),
-            ];
-            let state = Discovery::replay(&history, f.user);
-            let visible: Vec<_> = history
+        let history = vec![
+            (1, f.created()),
+            (2, other.created()),
+            (3, other.added()),
+            (4, invitation.clone()),
+            (5, f.added()),
+        ];
+        let state = Discovery::replay(&history, f.user);
+        let visible: Vec<_> = history
+            .iter()
+            .filter(|(_, event)| state.visible(event, f.user))
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(visible, [1, 5]);
+        let nonmember = Discovery::replay(&history, UserId::new());
+        assert!(
+            history
                 .iter()
-                .filter(|(_, event)| state.visible(event, f.user))
-                .map(|(id, _)| *id)
-                .collect();
-            assert_eq!(visible, [1, 5]);
-            let nonmember = Discovery::replay(&history, UserId::new());
-            assert!(
-                history
-                    .iter()
-                    .all(|(_, event)| !nonmember.visible(event, f.user))
-            );
-        }
+                .all(|(_, event)| !nonmember.visible(event, f.user))
+        );
     }
 
     #[test]
     fn access_changes_reset_even_if_the_final_role_is_the_same() {
         let f = Fixture::new();
-        let mut history = vec![(1, f.created()), (2, f.added(MembershipRole::Admin))];
+        let mut history = vec![(1, f.created()), (2, f.added())];
         let before = Discovery::replay(&history, f.user).revision;
         history.push((3, f.removed()));
         let removed = Discovery::replay(&history, f.user);
         assert!(!removed.eligible(f.org));
         assert_ne!(before, removed.revision);
-        history.push((4, f.added(MembershipRole::Admin)));
+        history.push((4, f.added()));
         let rejoined = Discovery::replay(&history, f.user);
         assert!(rejoined.eligible(f.org));
         assert_ne!(before, rejoined.revision);
-        history.push((5, f.added(MembershipRole::Member)));
+        history.push((5, f.added()));
         assert_ne!(
             rejoined.revision,
             Discovery::replay(&history, f.user).revision
@@ -303,11 +314,11 @@ mod tests {
     fn unrelated_organizations_do_not_invalidate_discovery() {
         let f = Fixture::new();
         let other = Fixture::new();
-        let mut history = vec![(1, f.created()), (2, f.added(MembershipRole::Member))];
+        let mut history = vec![(1, f.created()), (2, f.added())];
         let before = Discovery::replay(&history, f.user).revision;
         history.extend([
             (3, other.created()),
-            (4, other.added(MembershipRole::Admin)),
+            (4, other.added()),
             (5, other.deleted()),
         ]);
         assert_eq!(before, Discovery::replay(&history, f.user).revision);
@@ -316,13 +327,9 @@ mod tests {
     #[test]
     fn memberships_in_missing_or_deleted_organizations_are_not_eligible() {
         let f = Fixture::new();
-        assert!(!Discovery::replay(&[(1, f.added(MembershipRole::Admin))], f.user).eligible(f.org));
+        assert!(!Discovery::replay(&[(1, f.added())], f.user).eligible(f.org));
         let state = Discovery::replay(
-            &[
-                (1, f.created()),
-                (2, f.added(MembershipRole::Admin)),
-                (3, f.deleted()),
-            ],
+            &[(1, f.created()), (2, f.added()), (3, f.deleted())],
             f.user,
         );
         assert!(!state.eligible(f.org));

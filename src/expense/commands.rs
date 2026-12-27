@@ -90,7 +90,7 @@ pub(super) async fn set_department_approver(
         .await
         .map_err(|status| (status, "Could not authorize department management."))?;
     if form.assigned {
-        let role = state
+        let membership = state
             .organization_service
             .membership(organization_id, user_id)
             .await
@@ -101,7 +101,7 @@ pub(super) async fn set_department_approver(
                     "Could not check organization membership.",
                 )
             })?;
-        if !super::current_member(role) {
+        if membership.is_none() {
             return Err((
                 StatusCode::BAD_REQUEST,
                 "Choose a current organization member.",
@@ -157,7 +157,7 @@ pub(super) async fn set_treasury_access(
             )
         })?;
     if form.assigned {
-        let role = state
+        let membership = state
             .organization_service
             .membership(organization_id, user_id)
             .await
@@ -167,7 +167,7 @@ pub(super) async fn set_treasury_access(
                     "Could not check organization membership.",
                 )
             })?;
-        if !super::current_member(role) {
+        if membership.is_none() {
             return Err((
                 StatusCode::BAD_REQUEST,
                 "Choose a current organization member.",

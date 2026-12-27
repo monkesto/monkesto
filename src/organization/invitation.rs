@@ -3,10 +3,10 @@ use crate::authn::{EmailBody, UserId};
 use crate::authority::Authority;
 use crate::email::Email;
 use crate::event_id::GetEventId;
-use crate::organization::MembershipRole;
+use crate::organization::MembershipRoles;
 use crate::organization::event::OrganizationEvent::UserInvitedById;
 use crate::organization::event::{InvitationEvent, OrganizationEvent};
-use crate::organization::member::MemberState;
+use crate::organization::member::MembershipState;
 use crate::organization::{
     InviteId, OrganizationError, OrganizationId, OrganizationService, OrganizationState,
 };
@@ -131,17 +131,17 @@ impl InvitationStatus {
 
 #[derive(Debug, StateQuery, Clone, Serialize, Deserialize, Default)]
 #[state_query(InvitationEvent)]
-pub struct InviteState {
+pub struct InvitationState {
     #[id]
     pub invite_id: InviteId,
     #[id]
     pub organization_id: OrganizationId,
     pub invitation_kind: InvitationKind,
     pub status: InvitationStatus,
-    pub role: MembershipRole,
+    pub roles: MembershipRoles,
 }
 
-impl InviteState {
+impl InvitationState {
     pub fn new(organization_id: OrganizationId, invite_id: InviteId) -> Self {
         Self {
             organization_id,
@@ -151,24 +151,24 @@ impl InviteState {
     }
 }
 
-impl StateMutate for InviteState {
+impl StateMutate for InvitationState {
     fn mutate(&mut self, event: Self::Event) {
         match event {
             InvitationEvent::UserInvitedById {
-                invitee_id, role, ..
+                invitee_id, roles, ..
             } => {
                 self.invitation_kind = InvitationKind::User(invitee_id);
                 self.status = InvitationStatus::Active;
-                self.role = role;
+                self.roles = roles;
             }
             InvitationEvent::UserInvitedByEmail {
                 invitee_email,
-                role,
+                roles,
                 ..
             } => {
                 self.invitation_kind = InvitationKind::Email(invitee_email);
                 self.status = InvitationStatus::Active;
-                self.role = role;
+                self.roles = roles;
             }
             InvitationEvent::InvitationAccepted { .. } => self.status = InvitationStatus::Accepted,
             InvitationEvent::InvitationRevoked { .. } => self.status = InvitationStatus::Revoked,
@@ -180,7 +180,7 @@ pub struct InviteUserById {
     pub organization_id: OrganizationId,
     pub invite_id: InviteId,
     pub invitee_id: UserId,
-    pub role: MembershipRole,
+    pub roles: MembershipRoles,
     pub(super) global_admin: bool,
     pub authority: Authority,
     pub timestamp: Timestamp,
@@ -188,15 +188,20 @@ pub struct InviteUserById {
 
 impl Decision for InviteUserById {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, InviteState, MemberState, MemberState);
+    type StateQuery = (
+        OrganizationState,
+        InvitationState,
+        MembershipState,
+        MembershipState,
+    );
     type Error = OrganizationError;
 
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
-            InviteState::new(self.organization_id, self.invite_id),
-            MemberState::for_authority(self.organization_id, self.authority),
-            MemberState::new(self.organization_id, self.invitee_id),
+            InvitationState::new(self.organization_id, self.invite_id),
+            MembershipState::for_authority(self.organization_id, self.authority),
+            MembershipState::new(self.organization_id, self.invitee_id),
         )
     }
 
@@ -214,7 +219,7 @@ impl Decision for InviteUserById {
             ));
         }
 
-        if member_state.role.is_some() {
+        if member_state.membership.is_some() {
             return Err(OrganizationError::ExistingMemberInvited(self.invitee_id));
         }
 
@@ -226,7 +231,7 @@ impl Decision for InviteUserById {
             organization_id: self.organization_id,
             invitee_id: self.invitee_id,
             invite_id: self.invite_id,
-            role: self.role,
+            roles: self.roles.clone(),
             authority: self.authority,
             timestamp: self.timestamp,
         }])
@@ -242,7 +247,7 @@ pub struct InviteUserByEmail {
     pub organization_id: OrganizationId,
     pub invite_id: InviteId,
     pub invitee_email: Email,
-    pub role: MembershipRole,
+    pub roles: MembershipRoles,
     pub(super) global_admin: bool,
     pub authority: Authority,
     pub timestamp: Timestamp,
@@ -250,13 +255,13 @@ pub struct InviteUserByEmail {
 
 impl Decision for InviteUserByEmail {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, InviteState, MemberState);
+    type StateQuery = (OrganizationState, InvitationState, MembershipState);
     type Error = OrganizationError;
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
-            InviteState::new(self.organization_id, self.invite_id),
-            MemberState::for_authority(self.organization_id, self.authority),
+            InvitationState::new(self.organization_id, self.invite_id),
+            MembershipState::for_authority(self.organization_id, self.authority),
         )
     }
 
@@ -282,7 +287,7 @@ impl Decision for InviteUserByEmail {
             organization_id: self.organization_id,
             invitee_email: self.invitee_email.clone(),
             invite_id: self.invite_id,
-            role: self.role,
+            roles: self.roles.clone(),
             authority: self.authority,
             timestamp: self.timestamp,
         }])
@@ -299,14 +304,14 @@ pub struct RevokeInvite {
 
 impl Decision for RevokeInvite {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, InviteState, MemberState);
+    type StateQuery = (OrganizationState, InvitationState, MembershipState);
     type Error = OrganizationError;
 
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
-            InviteState::new(self.organization_id, self.invite_id),
-            MemberState::for_authority(self.organization_id, self.authority),
+            InvitationState::new(self.organization_id, self.invite_id),
+            MembershipState::for_authority(self.organization_id, self.authority),
         )
     }
 
@@ -341,6 +346,7 @@ pub struct Invite {
     pub organization_id: OrganizationId,
     pub invite_id: InviteId,
     pub invitation_kind: InvitationKind,
+    pub roles: MembershipRoles,
 }
 
 impl OrganizationService {
@@ -349,26 +355,29 @@ impl OrganizationService {
         organization_id: OrganizationId,
         invite_id: InviteId,
     ) -> Result<Invite, OrganizationError> {
-        let invitation_kind = if let Some(invitee_id) = sqlx::query_scalar!(
-            r#"SELECT invitee_id as "invitee_id: UserId" FROM pending_direct_id_organization_invitations WHERE organization_id = $1 AND invite_id = $2"#,
-            organization_id as OrganizationId,
-            invite_id as InviteId
-        ).fetch_optional(&self.projection_pool).await? {
-            InvitationKind::User(invitee_id)
-        } else if let Some(invitee_email) = sqlx::query_scalar!(
-            r#"SELECT invitee_email as "invitee_email: Email" FROM pending_direct_email_organization_invitations WHERE organization_id = $1 AND invite_id = $2"#,
-            organization_id as OrganizationId,
-            invite_id as InviteId
-        ).fetch_optional(&self.projection_pool).await? {
-            InvitationKind::Email(invitee_email)
-        } else {
-            return Err(OrganizationError::InviteNotFound(invite_id))
-        };
+        use disintegrate::{EventStore, StreamItem};
+        use futures_util::TryStreamExt;
 
+        let mut invitation = InvitationState::new(organization_id, invite_id);
+        let query = disintegrate::query!(InvitationEvent; organization_id == organization_id, invite_id == invite_id);
+        let mut stream = self.event_store.event_store.stream(&query);
+        while let Some(item) = stream
+            .try_next()
+            .await
+            .map_err(|error| OrganizationError::DisintegrateEvent(Box::new(error)))?
+        {
+            if let StreamItem::Event(event) = item {
+                invitation.mutate(event.into_inner());
+            }
+        }
+        if !invitation.status.active() {
+            return Err(OrganizationError::InviteNotFound(invite_id));
+        }
         Ok(Invite {
             organization_id,
             invite_id,
-            invitation_kind,
+            invitation_kind: invitation.invitation_kind,
+            roles: invitation.roles,
         })
     }
 
@@ -408,7 +417,7 @@ impl OrganizationService {
         organization_id: OrganizationId,
         invite_id: InviteId,
         invitee_email: Email,
-        role: MembershipRole,
+        roles: MembershipRoles,
         authority: Authority,
         timestamp: Timestamp,
     ) -> Result<PgEventId, OrganizationError> {
@@ -438,7 +447,7 @@ impl OrganizationService {
                     organization_id,
                     invite_id,
                     invitee_id,
-                    role,
+                    roles,
                     global_admin,
                     authority,
                     timestamp,
@@ -451,7 +460,7 @@ impl OrganizationService {
                     organization_id,
                     invite_id,
                     invitee_email: invitee_email.clone(),
-                    role,
+                    roles,
                     global_admin,
                     authority,
                     timestamp,

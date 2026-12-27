@@ -1,8 +1,7 @@
 use super::event::{JoinCodeEvent, OrgEvent, OrganizationEvent};
-use super::member::MemberState;
-use super::{
-    MembershipRole, OrganizationError, OrganizationId, OrganizationService, OrganizationState,
-};
+use super::is_concurrency_error;
+use super::member::MembershipState;
+use super::{OrganizationError, OrganizationId, OrganizationService, OrganizationState};
 use crate::authn::{ADMINS, UserId};
 use crate::authority::{Actor, Authority};
 use crate::time::Timestamp;
@@ -97,14 +96,14 @@ enum JoinCodeAction {
 
 impl Decision for ManageJoinCode {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, JoinCodeState, MemberState);
+    type StateQuery = (OrganizationState, JoinCodeState, MembershipState);
     type Error = JoinCodeDecisionError;
 
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
             JoinCodeState::new(self.join_code_id),
-            MemberState::for_authority(self.organization_id, self.authority),
+            MembershipState::for_authority(self.organization_id, self.authority),
         )
     }
 
@@ -155,14 +154,14 @@ struct JoinWithCode {
 
 impl Decision for JoinWithCode {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, JoinCodeState, MemberState);
+    type StateQuery = (OrganizationState, JoinCodeState, MembershipState);
     type Error = JoinCodeDecisionError;
 
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
             JoinCodeState::new(self.join_code_id),
-            MemberState::new(self.organization_id, self.user_id),
+            MembershipState::new(self.organization_id, self.user_id),
         )
     }
 
@@ -173,13 +172,12 @@ impl Decision for JoinWithCode {
         if !organization.status.valid() || code.active_organization()? != self.organization_id {
             return Err(OrganizationError::JoinCodeUnavailable.into());
         }
-        if member.role.is_some() {
+        if member.membership.is_some() {
             return Err(JoinCodeDecisionError::Unchanged);
         }
         Ok(vec![OrganizationEvent::MemberAdded {
             organization_id: self.organization_id,
             member_id: self.user_id,
-            role: MembershipRole::Pending,
             authority: Authority::Direct(Actor::User(self.user_id)),
             timestamp: self.timestamp,
         }])
@@ -307,37 +305,22 @@ impl OrganizationService {
     }
 }
 
-fn is_concurrency_error(error: &DecisionError<JoinCodeDecisionError>) -> bool {
-    use disintegrate_postgres::Error;
-    let source = match error {
-        DecisionError::StateStore(source) | DecisionError::EventStore(source) => source,
-        DecisionError::Domain(_) => return false,
-    };
-    match source.downcast_ref::<Error>() {
-        Some(Error::Concurrency) => true,
-        Some(Error::Database(error)) => error
-            .as_database_error()
-            .is_some_and(|error| error.code().as_deref() == Some("40001")),
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::name::Name;
     use crate::time::{DefaultTimeProvider, TimeProvider};
+    use crate::{name::Name, organization::MembershipRole};
     use disintegrate::EventStore;
     use disintegrate_postgres::{PgSnapshotter, WithPgSnapshot, decision_maker};
 
     #[sqlx::test(migrations = false)]
     #[ignore = "requires a PostgreSQL DATABASE_URL for disposable test databases"]
-    async fn shared_link_creates_one_pending_membership_and_can_be_revoked(
+    async fn shared_link_creates_one_roleless_membership_and_can_be_revoked(
         pool: sqlx::PgPool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let store = super::super::OrganizationEventStore::try_new(pool.clone()).await?;
         let events = store.event_store;
-        let snapshots = PgSnapshotter::try_new(pool, 10).await?;
+        let snapshots = PgSnapshotter::try_new(pool.clone(), 10).await?;
         let decisions = decision_maker(events.clone(), WithPgSnapshot::new(snapshots));
         let organization_id = OrganizationId::new();
         let admin = UserId::new();
@@ -353,15 +336,22 @@ mod tests {
                     authority,
                     timestamp,
                 },
-                OrganizationEvent::MemberAdded {
+                OrganizationEvent::LegacyMemberAdded {
                     organization_id,
                     member_id: admin,
-                    role: MembershipRole::Admin,
+                    role: Some(MembershipRole::Admin),
                     authority,
                     timestamp,
                 },
             ])
             .await?;
+
+        // Rows written before the split used the original event name in the event index.
+        sqlx::query(
+            "UPDATE event SET event_type = 'MemberAdded' WHERE event_type = 'LegacyMemberAdded'",
+        )
+        .execute(&pool)
+        .await?;
 
         let join_code_id = JoinCodeId::new();
         let manage = |action| ManageJoinCode {
@@ -400,7 +390,7 @@ mod tests {
         };
         assert_eq!(committed.len(), 1);
         assert!(matches!(committed[0].clone().into_inner(),
-            OrganizationEvent::MemberAdded { role: MembershipRole::Pending, member_id, .. }
+            OrganizationEvent::MemberAdded { member_id, .. }
             if member_id == member
         ));
         assert!(

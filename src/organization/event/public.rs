@@ -33,7 +33,7 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
         UserInvitedById {
             invite_id,
             invitee_id,
-            role,
+            roles,
             authority,
             timestamp,
             ..
@@ -42,7 +42,10 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
             Change::UserInvitedById(wire::InvitedById {
                 invite_id: invite_id.to_string(),
                 invitee_id: invitee_id.to_string(),
-                role: role.as_str().to_owned(),
+                roles: roles
+                    .into_iter()
+                    .map(|role| role.as_str().to_owned())
+                    .collect(),
             }),
             authority,
             timestamp,
@@ -50,7 +53,7 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
         UserInvitedByEmail {
             invite_id,
             invitee_email,
-            role,
+            roles,
             authority,
             timestamp,
             ..
@@ -59,7 +62,10 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
             Change::UserInvitedByEmail(wire::InvitedByEmail {
                 invite_id: invite_id.to_string(),
                 invitee_email: invitee_email.to_string(),
-                role: role.as_str().to_owned(),
+                roles: roles
+                    .into_iter()
+                    .map(|role| role.as_str().to_owned())
+                    .collect(),
             }),
             authority,
             timestamp,
@@ -92,6 +98,21 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
         ),
         MemberAdded {
             member_id,
+            authority,
+            timestamp,
+            ..
+        } => (
+            "MemberAdded",
+            Change::MemberAdded(wire::MemberAdded {
+                member_id: member_id.to_string(),
+                legacy_roles: Vec::new(),
+                email: String::new(),
+            }),
+            authority,
+            timestamp,
+        ),
+        LegacyMemberAdded {
+            member_id,
             role,
             authority,
             timestamp,
@@ -100,7 +121,10 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
             "MemberAdded",
             Change::MemberAdded(wire::MemberAdded {
                 member_id: member_id.to_string(),
-                role: role.as_str().to_owned(),
+                legacy_roles: role
+                    .into_iter()
+                    .map(|role| role.as_str().to_owned())
+                    .collect(),
                 email: String::new(),
             }),
             authority,
@@ -154,6 +178,39 @@ pub(crate) fn message(event: OrganizationEvent) -> (&'static str, Message) {
         } => (
             "MemberRoleChanged",
             Change::MemberRoleChanged(wire::MemberRoleChanged {
+                member_id: member_id.to_string(),
+                role: role
+                    .map(|role| role.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+            }),
+            authority,
+            timestamp,
+        ),
+        RoleAssigned {
+            member_id,
+            role,
+            authority,
+            timestamp,
+            ..
+        } => (
+            "RoleAssigned",
+            Change::RoleAssigned(wire::RoleAssignment {
+                member_id: member_id.to_string(),
+                role: role.as_str().to_owned(),
+            }),
+            authority,
+            timestamp,
+        ),
+        RoleUnassigned {
+            member_id,
+            role,
+            authority,
+            timestamp,
+            ..
+        } => (
+            "RoleUnassigned",
+            Change::RoleUnassigned(wire::RoleAssignment {
                 member_id: member_id.to_string(),
                 role: role.as_str().to_owned(),
             }),

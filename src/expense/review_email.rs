@@ -110,15 +110,12 @@ async fn deliver(
         return Ok(true);
     }
 
-    let roles = state
-        .organization_service
-        .member_roles(organization)
-        .await?;
+    let members = state.organization_service.members(organization).await?;
     let recipients: Vec<_> = store
         .department_approvers(request.submission.department_id)
         .await?
         .into_iter()
-        .filter(|user| super::current_member(roles.get(user).copied()))
+        .filter(|user| members.contains_key(user))
         .filter(|user| !job.delivered_to.contains(&user.to_string()))
         .collect();
     if recipients.is_empty() {
@@ -128,15 +125,15 @@ async fn deliver(
     let queue = format!("/expense/{organization}/review/");
     let mut completed = true;
     for user in state.authn_service.fetch_users(&recipients).await? {
-        if !super::current_member(
-            state
-                .organization_service
-                .membership(organization, user.id)
-                .await?,
-        ) || !store
-            .approver_departments(user.id)
+        if state
+            .organization_service
+            .membership(organization, user.id)
             .await?
-            .contains(&request.submission.department_id)
+            .is_none()
+            || !store
+                .approver_departments(user.id)
+                .await?
+                .contains(&request.submission.department_id)
         {
             continue;
         }

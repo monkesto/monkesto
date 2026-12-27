@@ -11,7 +11,7 @@ use crate::monkesto::organization::storage::stored_organization_event;
 use crate::monkesto::organization::storage::stored_organization_event::PayloadKind;
 use crate::name::Name;
 use crate::organization::join_code::JoinCodeId;
-use crate::organization::{InviteId, MembershipRole, OrganizationId};
+use crate::organization::{InviteId, MembershipRole, MembershipRoles, OrganizationId};
 use crate::proto::DecodeError;
 use crate::proto::DecodeError::EnumRequired;
 use crate::time::Timestamp;
@@ -21,7 +21,7 @@ use disintegrate::Event;
 #[stream(OrgEvent, [Created, Deleted])]
 #[stream(OwnershipEvent, [OwnerAdded, OwnerRemoved])]
 #[stream(InvitationEvent, [UserInvitedById, UserInvitedByEmail, InvitationAccepted, InvitationRevoked])]
-#[stream(MemberEvent, [MemberAdded, MemberRemoved, MemberRoleChanged])]
+#[stream(MemberEvent, [MemberAdded, LegacyMemberAdded, MemberRemoved, MemberRoleChanged, RoleAssigned, RoleUnassigned])]
 #[stream(JoinCodeEvent, [JoinCodePublished, JoinCodeUnpublished])]
 pub enum OrganizationEvent {
     Created {
@@ -46,7 +46,7 @@ pub enum OrganizationEvent {
         invitee_id: UserId,
         #[id]
         invite_id: InviteId,
-        role: MembershipRole,
+        roles: MembershipRoles,
         authority: Authority,
         timestamp: Timestamp,
     },
@@ -60,7 +60,7 @@ pub enum OrganizationEvent {
         invitee_email: Email,
         #[id]
         invite_id: InviteId,
-        role: MembershipRole,
+        roles: MembershipRoles,
         authority: Authority,
         timestamp: Timestamp,
     },
@@ -88,7 +88,17 @@ pub enum OrganizationEvent {
         organization_id: OrganizationId,
         #[id]
         member_id: UserId,
-        role: MembershipRole,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+
+    // Historical events keep the grants attached to the original event ID.
+    LegacyMemberAdded {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        member_id: UserId,
+        role: Option<MembershipRole>,
         authority: Authority,
         timestamp: Timestamp,
     },
@@ -117,7 +127,26 @@ pub enum OrganizationEvent {
         authority: Authority,
         timestamp: Timestamp,
     },
+    // Retained for replay of historical role replacements.
     MemberRoleChanged {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        member_id: UserId,
+        role: Option<MembershipRole>,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+    RoleAssigned {
+        #[id]
+        organization_id: OrganizationId,
+        #[id]
+        member_id: UserId,
+        role: MembershipRole,
+        authority: Authority,
+        timestamp: Timestamp,
+    },
+    RoleUnassigned {
         #[id]
         organization_id: OrganizationId,
         #[id]
@@ -177,7 +206,7 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                 organization_id,
                 invitee_id,
                 invite_id,
-                role,
+                roles,
                 authority,
                 timestamp,
             } => {
@@ -186,7 +215,11 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                         organization_id: organization_id.into(),
                         invitee_id: invitee_id.into(),
                         invite_id: invite_id.into(),
-                        role: stored_role(role) as i32,
+                        role: None,
+                        roles: roles
+                            .into_iter()
+                            .map(|role| stored_role(role) as i32)
+                            .collect(),
                     });
 
                 (payload, authority, timestamp)
@@ -195,7 +228,7 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                 organization_id,
                 invitee_email,
                 invite_id,
-                role,
+                roles,
                 authority,
                 timestamp,
             } => {
@@ -204,7 +237,11 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                         organization_id: organization_id.into(),
                         invitee_email: invitee_email.to_string(),
                         invite_id: invite_id.into(),
-                        role: stored_role(role) as i32,
+                        role: None,
+                        roles: roles
+                            .into_iter()
+                            .map(|role| stored_role(role) as i32)
+                            .collect(),
                     },
                 );
 
@@ -240,6 +277,20 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
             OrganizationEvent::MemberAdded {
                 organization_id,
                 member_id,
+                authority,
+                timestamp,
+            } => (
+                PayloadKind::MemberAdded(stored_organization_event::MemberAdded {
+                    organization_id: organization_id.into(),
+                    member_id: member_id.into(),
+                    role: None,
+                }),
+                authority,
+                timestamp,
+            ),
+            OrganizationEvent::LegacyMemberAdded {
+                organization_id,
+                member_id,
                 role,
                 authority,
                 timestamp,
@@ -247,7 +298,7 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                 let payload = PayloadKind::MemberAdded(stored_organization_event::MemberAdded {
                     organization_id: organization_id.into(),
                     member_id: member_id.into(),
-                    role: stored_role(role) as i32,
+                    role: Some(stored_legacy_role(role)),
                 });
 
                 (payload, authority, timestamp)
@@ -300,6 +351,36 @@ impl From<OrganizationEvent> for StoredOrganizationEvent {
                 timestamp,
             } => (
                 PayloadKind::MemberRoleChanged(stored_organization_event::MemberRoleChanged {
+                    organization_id: organization_id.into(),
+                    member_id: member_id.into(),
+                    role: stored_legacy_role(role),
+                }),
+                authority,
+                timestamp,
+            ),
+            OrganizationEvent::RoleAssigned {
+                organization_id,
+                member_id,
+                role,
+                authority,
+                timestamp,
+            } => (
+                PayloadKind::RoleAssigned(stored_organization_event::RoleAssignment {
+                    organization_id: organization_id.into(),
+                    member_id: member_id.into(),
+                    role: stored_role(role) as i32,
+                }),
+                authority,
+                timestamp,
+            ),
+            OrganizationEvent::RoleUnassigned {
+                organization_id,
+                member_id,
+                role,
+                authority,
+                timestamp,
+            } => (
+                PayloadKind::RoleUnassigned(stored_organization_event::RoleAssignment {
                     organization_id: organization_id.into(),
                     member_id: member_id.into(),
                     role: stored_role(role) as i32,
@@ -366,7 +447,7 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
                 organization_id: ev.organization_id.try_into()?,
                 invitee_id: ev.invitee_id.try_into()?,
                 invite_id: ev.invite_id.try_into()?,
-                role: membership_role(ev.role)?,
+                roles: invitation_roles(ev.roles, ev.role)?,
                 authority,
                 timestamp,
             },
@@ -374,7 +455,7 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
                 organization_id: ev.organization_id.try_into()?,
                 invitee_email: Email::try_new(ev.invitee_email)?,
                 invite_id: ev.invite_id.try_into()?,
-                role: membership_role(ev.role)?,
+                roles: invitation_roles(ev.roles, ev.role)?,
                 authority,
                 timestamp,
             },
@@ -390,13 +471,25 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
                 authority,
                 timestamp,
             },
-            PayloadKind::MemberAdded(ev) => OrganizationEvent::MemberAdded {
-                organization_id: ev.organization_id.try_into()?,
-                member_id: ev.member_id.try_into()?,
-                role: membership_role(ev.role)?,
-                authority,
-                timestamp,
-            },
+            PayloadKind::MemberAdded(ev) => {
+                let organization_id = ev.organization_id.try_into()?;
+                let member_id = ev.member_id.try_into()?;
+                match ev.role {
+                    Some(role) => OrganizationEvent::LegacyMemberAdded {
+                        organization_id,
+                        member_id,
+                        role: legacy_role(role)?,
+                        authority,
+                        timestamp,
+                    },
+                    None => OrganizationEvent::MemberAdded {
+                        organization_id,
+                        member_id,
+                        authority,
+                        timestamp,
+                    },
+                }
+            }
             PayloadKind::MemberRemoved(ev) => OrganizationEvent::MemberRemoved {
                 organization_id: ev.organization_id.try_into()?,
                 member_id: ev.member_id.try_into()?,
@@ -418,7 +511,21 @@ impl TryFrom<StoredOrganizationEvent> for OrganizationEvent {
             PayloadKind::MemberRoleChanged(ev) => OrganizationEvent::MemberRoleChanged {
                 organization_id: ev.organization_id.try_into()?,
                 member_id: ev.member_id.try_into()?,
-                role: membership_role(ev.role)?,
+                role: legacy_role(ev.role)?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::RoleAssigned(ev) => OrganizationEvent::RoleAssigned {
+                organization_id: ev.organization_id.try_into()?,
+                member_id: ev.member_id.try_into()?,
+                role: legacy_role(ev.role)?.ok_or(EnumRequired)?,
+                authority,
+                timestamp,
+            },
+            PayloadKind::RoleUnassigned(ev) => OrganizationEvent::RoleUnassigned {
+                organization_id: ev.organization_id.try_into()?,
+                member_id: ev.member_id.try_into()?,
+                role: legacy_role(ev.role)?.ok_or(EnumRequired)?,
                 authority,
                 timestamp,
             },
@@ -447,17 +554,33 @@ fn stored_role(role: MembershipRole) -> crate::monkesto::organization::storage::
     match role {
         MembershipRole::Member => StoredRole::Member,
         MembershipRole::Admin => StoredRole::Admin,
-        MembershipRole::Pending => StoredRole::Pending,
     }
 }
 
-fn membership_role(role: i32) -> Result<MembershipRole, DecodeError> {
+fn stored_legacy_role(role: Option<MembershipRole>) -> i32 {
+    role.map_or(
+        crate::monkesto::organization::storage::MembershipRole::Pending,
+        stored_role,
+    ) as i32
+}
+
+fn legacy_role(role: i32) -> Result<Option<MembershipRole>, DecodeError> {
     use crate::monkesto::organization::storage::MembershipRole as StoredRole;
     Ok(
         match StoredRole::try_from(role).map_err(|_| EnumRequired)? {
-            StoredRole::Member => MembershipRole::Member,
-            StoredRole::Admin => MembershipRole::Admin,
-            StoredRole::Pending => MembershipRole::Pending,
+            StoredRole::Member => Some(MembershipRole::Member),
+            StoredRole::Admin => Some(MembershipRole::Admin),
+            StoredRole::Pending => None,
         },
     )
+}
+
+fn invitation_roles(roles: Vec<i32>, legacy: Option<i32>) -> Result<MembershipRoles, DecodeError> {
+    match legacy {
+        Some(role) if roles.is_empty() => Ok(legacy_role(role)?.into_iter().collect()),
+        _ => roles
+            .into_iter()
+            .map(|role| legacy_role(role)?.ok_or(EnumRequired))
+            .collect(),
+    }
 }

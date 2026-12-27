@@ -114,7 +114,7 @@ async fn form_context(
             crate::tracing::error!(%error, "failed to load expense departments");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
-    let role = state
+    let membership = state
         .organization_service
         .membership(id, user.id)
         .await
@@ -122,7 +122,7 @@ async fn form_context(
             crate::tracing::error!(%error, "failed to load organization membership");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
-    let approver_departments = if super::current_member(role) {
+    let approver_departments = if membership.is_some() {
         state
             .expense_store
             .organization(id)
@@ -132,9 +132,9 @@ async fn form_context(
     } else {
         Default::default()
     };
-    let can_manage_departments = super::admin_access(id, role).is_some();
+    let can_manage_departments = super::admin_access(id, membership.as_ref());
     let can_review = !approver_departments.is_empty()
-        || (super::current_member(role)
+        || (membership.is_some()
             && state
                 .expense_store
                 .organization(id)

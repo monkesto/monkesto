@@ -55,5 +55,5 @@ CREATE TABLE IF NOT EXISTS pending_direct_email_organization_invitations (
 CREATE TABLE IF NOT EXISTS organization_members (
     organization_id TEXT NOT NULL,
     member_id TEXT NOT NULL,
-    role TEXT NOT NULL
+    roles TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[]
 );

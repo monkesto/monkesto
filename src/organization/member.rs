@@ -2,9 +2,10 @@ use crate::authn::UserId;
 use crate::authority::{Actor, Authority};
 use crate::event_id::GetEventId;
 use crate::organization::event::{MemberEvent, OrganizationEvent};
-use crate::organization::invitation::{InvitationKind, InviteState};
+use crate::organization::invitation::{InvitationKind, InvitationState};
 use crate::organization::{
-    InviteId, OrganizationError, OrganizationId, OrganizationService, OrganizationState,
+    InviteId, Membership, MembershipRole, OrganizationError, OrganizationId, OrganizationService,
+    OrganizationState,
 };
 use crate::time::Timestamp;
 use axum_test::expect_json::__private::serde_trampoline::{Deserialize, Serialize};
@@ -13,38 +14,66 @@ use disintegrate_postgres::PgEventId;
 
 #[derive(Debug, StateQuery, Clone, Serialize, Deserialize)]
 #[state_query(MemberEvent)]
-pub struct MemberState {
+pub struct MembershipState {
     #[id]
     pub organization_id: OrganizationId,
     #[id]
     pub member_id: UserId,
-    pub role: Option<super::MembershipRole>,
+    pub membership: Option<Membership>,
 }
 
-impl MemberState {
+impl MembershipState {
     pub fn new(organization_id: OrganizationId, member_id: UserId) -> Self {
         Self {
             organization_id,
             member_id,
-            role: None,
+            membership: None,
         }
     }
 }
 
-impl StateMutate for MemberState {
+impl StateMutate for MembershipState {
     fn mutate(&mut self, event: Self::Event) {
-        match event {
-            MemberEvent::MemberAdded { role, .. } | MemberEvent::MemberRoleChanged { role, .. } => {
-                self.role = Some(role);
-            }
-            MemberEvent::MemberRemoved { .. } => {
-                self.role = None;
-            }
+        apply_membership_event(&mut self.membership, event);
+    }
+}
+
+pub(super) fn apply_membership_event(membership: &mut Option<Membership>, event: MemberEvent) {
+    match (membership.as_mut(), event) {
+        (_, MemberEvent::MemberAdded { .. }) => *membership = Some(Membership::default()),
+        (_, MemberEvent::LegacyMemberAdded { role, .. }) => {
+            *membership = Some(Membership {
+                roles: role.into_iter().collect(),
+            });
+        }
+        (_, MemberEvent::MemberRemoved { .. }) => *membership = None,
+        (Some(member), MemberEvent::MemberRoleChanged { role, .. }) => {
+            member.roles = role.into_iter().collect();
+        }
+        (Some(member), MemberEvent::RoleAssigned { role, .. }) => {
+            member.roles.insert(role);
+        }
+        (Some(member), MemberEvent::RoleUnassigned { role, .. }) => {
+            member.roles.remove(&role);
+        }
+        (None, _) => {}
+    }
+}
+
+impl MemberEvent {
+    pub(crate) fn member_id(&self) -> UserId {
+        match self {
+            Self::MemberAdded { member_id, .. }
+            | Self::LegacyMemberAdded { member_id, .. }
+            | Self::MemberRemoved { member_id, .. }
+            | Self::MemberRoleChanged { member_id, .. }
+            | Self::RoleAssigned { member_id, .. }
+            | Self::RoleUnassigned { member_id, .. } => *member_id,
         }
     }
 }
 
-impl MemberState {
+impl MembershipState {
     pub fn for_authority(organization_id: OrganizationId, authority: Authority) -> Self {
         Self::new(organization_id, authority.user_id().unwrap_or_default())
     }
@@ -53,7 +82,11 @@ impl MemberState {
         match authority.actor() {
             Actor::System => Ok(()),
             Actor::User(id)
-                if id == self.member_id && self.role == Some(super::MembershipRole::Admin) =>
+                if id == self.member_id
+                    && self
+                        .membership
+                        .as_ref()
+                        .is_some_and(|member| member.has_role(MembershipRole::Admin)) =>
             {
                 Ok(())
             }
@@ -72,14 +105,14 @@ pub struct AddMember {
 
 impl Decision for AddMember {
     type Event = OrganizationEvent;
-    type StateQuery = (OrganizationState, InviteState, MemberState);
+    type StateQuery = (OrganizationState, InvitationState, MembershipState);
     type Error = OrganizationError;
 
     fn state_query(&self) -> Self::StateQuery {
         (
             OrganizationState::new(self.organization_id),
-            InviteState::new(self.organization_id, self.invite_id),
-            MemberState::new(self.organization_id, self.member_id),
+            InvitationState::new(self.organization_id, self.invite_id),
+            MembershipState::new(self.organization_id, self.member_id),
         )
     }
 
@@ -97,7 +130,7 @@ impl Decision for AddMember {
             ));
         }
 
-        if member_state.role.is_some() {
+        if member_state.membership.is_some() {
             return Err(OrganizationError::ExistingMemberInvited(self.member_id));
         }
 
@@ -111,28 +144,42 @@ impl Decision for AddMember {
             });
         }
 
-        Ok(vec![
-            OrganizationEvent::MemberAdded {
-                organization_id: self.organization_id,
-                member_id: self.member_id,
-                role: invite_state.role,
-                authority: self.authority,
-                timestamp: self.timestamp,
-            },
-            OrganizationEvent::InvitationAccepted {
-                organization_id: self.organization_id,
-                invite_id: self.invite_id,
-                authority: self.authority,
-                timestamp: self.timestamp,
-            },
-        ])
+        let mut events = vec![OrganizationEvent::MemberAdded {
+            organization_id: self.organization_id,
+            member_id: self.member_id,
+            authority: self.authority,
+            timestamp: self.timestamp,
+        }];
+        events.extend(
+            invite_state
+                .roles
+                .iter()
+                .map(|&role| OrganizationEvent::RoleAssigned {
+                    organization_id: self.organization_id,
+                    member_id: self.member_id,
+                    role,
+                    authority: self.authority,
+                    timestamp: self.timestamp,
+                }),
+        );
+        events.push(OrganizationEvent::InvitationAccepted {
+            organization_id: self.organization_id,
+            invite_id: self.invite_id,
+            authority: self.authority,
+            timestamp: self.timestamp,
+        });
+        Ok(events)
     }
 }
 
 fn current_membership(
-    (organization, member): &(OrganizationState, MemberState),
-) -> Option<super::MembershipRole> {
-    organization.status.valid().then_some(member.role).flatten()
+    (organization, member): &(OrganizationState, MembershipState),
+) -> Option<Membership> {
+    organization
+        .status
+        .valid()
+        .then(|| member.membership.clone())
+        .flatten()
 }
 
 impl OrganizationService {
@@ -142,7 +189,7 @@ impl OrganizationService {
         &self,
         organization_id: OrganizationId,
         user_id: UserId,
-    ) -> Result<Option<super::MembershipRole>, OrganizationError> {
+    ) -> Result<Option<Membership>, OrganizationError> {
         Ok(self.membership_access(organization_id, user_id).await?.0)
     }
 
@@ -151,12 +198,12 @@ impl OrganizationService {
         &self,
         organization_id: OrganizationId,
         user_id: UserId,
-    ) -> Result<(Option<super::MembershipRole>, PgEventId), OrganizationError> {
+    ) -> Result<(Option<Membership>, PgEventId), OrganizationError> {
         use disintegrate::{EventStore, IntoState, MultiState, StatePart, StreamItem};
         use futures_util::TryStreamExt;
         let mut states = (
             StatePart::<PgEventId, _>::new(0, OrganizationState::new(organization_id)),
-            StatePart::<PgEventId, _>::new(0, MemberState::new(organization_id, user_id)),
+            StatePart::<PgEventId, _>::new(0, MembershipState::new(organization_id, user_id)),
         );
         let query: disintegrate::StreamQuery<PgEventId, OrganizationEvent> = states.query_all();
         let mut events = self.event_store.event_store.stream(&query);
@@ -175,11 +222,11 @@ impl OrganizationService {
         Ok((current_membership(&states.into_state()), revision))
     }
 
-    /// Current roles for an organization's roster, read from committed events.
-    pub(crate) async fn member_roles(
+    /// Current memberships for an organization's roster, read from committed events.
+    pub(crate) async fn members(
         &self,
         organization_id: OrganizationId,
-    ) -> Result<std::collections::HashMap<UserId, super::MembershipRole>, OrganizationError> {
+    ) -> Result<std::collections::HashMap<UserId, Membership>, OrganizationError> {
         use disintegrate::{EventStore, StreamItem, query};
         use futures_util::TryStreamExt;
         let query: disintegrate::StreamQuery<PgEventId, OrganizationEvent> =
@@ -191,7 +238,7 @@ impl OrganizationService {
                 );
         let mut events = self.event_store.event_store.stream(&query);
         let mut active = false;
-        let mut roles = std::collections::HashMap::new();
+        let mut members = std::collections::HashMap::new();
         while let Some(item) = events
             .try_next()
             .await
@@ -202,24 +249,23 @@ impl OrganizationService {
                     OrganizationEvent::Created { .. } => active = true,
                     OrganizationEvent::Deleted { .. } => {
                         active = false;
-                        roles.clear();
+                        members.clear();
                     }
-                    OrganizationEvent::MemberAdded {
-                        member_id, role, ..
-                    }
-                    | OrganizationEvent::MemberRoleChanged {
-                        member_id, role, ..
-                    } if active => {
-                        roles.insert(member_id, role);
-                    }
-                    OrganizationEvent::MemberRemoved { member_id, .. } => {
-                        roles.remove(&member_id);
+                    event if active => {
+                        if let Ok(event) = MemberEvent::try_from(event) {
+                            let user_id = event.member_id();
+                            let mut membership = members.remove(&user_id);
+                            apply_membership_event(&mut membership, event);
+                            if let Some(membership) = membership {
+                                members.insert(user_id, membership);
+                            }
+                        }
                     }
                     _ => {}
                 }
             }
         }
-        Ok(roles)
+        Ok(members)
     }
 
     /// Lifecycle history and only this user's membership history for application discovery.
@@ -274,27 +320,32 @@ impl OrganizationService {
             });
         }
 
-        Ok(self
-            .decision_maker
-            .make(AddMember {
-                organization_id,
-                member_id,
-                invite_id,
-                authority: Authority::Direct(Actor::User(member_id)),
-                timestamp,
-            })
-            .await?
-            .event_id())
+        loop {
+            match self
+                .decision_maker
+                .make(AddMember {
+                    organization_id,
+                    member_id,
+                    invite_id,
+                    authority: Authority::Direct(Actor::User(member_id)),
+                    timestamp,
+                })
+                .await
+            {
+                Ok(events) => return Ok(events.event_id()),
+                Err(error) if super::is_concurrency_error(&error) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::organization::MembershipRole;
 
     #[test]
-    fn acceptance_uses_invited_role_and_rejects_existing_admin() {
+    fn acceptance_assigns_offered_roles_and_rejects_existing_members() {
         let organization_id = OrganizationId::new();
         let member_id = UserId::new();
         let invite_id = InviteId::new();
@@ -309,15 +360,27 @@ mod tests {
         state.0.status = crate::status::Status::Valid;
         state.1.status = super::super::invitation::InvitationStatus::Active;
         state.1.invitation_kind = InvitationKind::User(member_id);
-        for role in [MembershipRole::Member, MembershipRole::Admin] {
-            state.1.role = role;
+        for roles in [
+            vec![],
+            vec![MembershipRole::Admin],
+            vec![MembershipRole::Member, MembershipRole::Admin],
+        ] {
+            state.1.roles = roles.iter().copied().collect();
             let events = decision.process(&state).unwrap();
+            assert!(matches!(events[0], OrganizationEvent::MemberAdded { .. }));
             assert!(
-                matches!(events[0], OrganizationEvent::MemberAdded { role: actual, .. } if actual == role)
+                matches!(events.last().unwrap(), OrganizationEvent::InvitationAccepted { invite_id: id, .. } if *id == invite_id)
             );
-            assert!(
-                matches!(events[1], OrganizationEvent::InvitationAccepted { invite_id: id, .. } if id == invite_id)
-            );
+            let assigned: Vec<_> = events[1..events.len() - 1]
+                .iter()
+                .map(|event| {
+                    let OrganizationEvent::RoleAssigned { role, .. } = event else {
+                        panic!("expected a role assignment");
+                    };
+                    *role
+                })
+                .collect();
+            assert_eq!(assigned, roles);
             for event in events {
                 let stored = crate::monkesto::organization::storage::StoredOrganizationEvent::from(
                     event.clone(),
@@ -325,7 +388,7 @@ mod tests {
                 assert_eq!(OrganizationEvent::try_from(stored).unwrap(), event);
             }
         }
-        state.2.role = Some(MembershipRole::Admin);
+        state.2.membership = Some(Membership::default());
         assert!(matches!(
             decision.process(&state),
             Err(OrganizationError::ExistingMemberInvited(_))
@@ -364,10 +427,10 @@ mod membership_tests {
             }
         }
         fn added(&self, role: MembershipRole) -> OrganizationEvent {
-            OrganizationEvent::MemberAdded {
+            OrganizationEvent::LegacyMemberAdded {
                 organization_id: self.org,
                 member_id: self.user,
-                role,
+                role: Some(role),
                 authority: self.authority,
                 timestamp: self.time,
             }
@@ -387,11 +450,11 @@ mod membership_tests {
                 timestamp: self.time,
             }
         }
-        fn replay(&self, events: Vec<OrganizationEvent>) -> Option<MembershipRole> {
+        fn replay(&self, events: Vec<OrganizationEvent>) -> Option<Membership> {
             // Use the same filtered state parts as EventSourcedStateStore::load.
             let mut states = (
                 StatePart::<PgEventId, _>::new(0, OrganizationState::new(self.org)),
-                StatePart::<PgEventId, _>::new(0, MemberState::new(self.org, self.user)),
+                StatePart::<PgEventId, _>::new(0, MembershipState::new(self.org, self.user)),
             );
             for (id, event) in (1..).zip(events) {
                 states.mutate_all(PersistedEvent::new(id, event));
@@ -404,8 +467,48 @@ mod membership_tests {
     fn returns_member_and_admin_roles() {
         let f = Fixture::new();
         for role in [MembershipRole::Member, MembershipRole::Admin] {
-            assert_eq!(f.replay(vec![f.created(), f.added(role)]), Some(role));
+            assert_eq!(
+                f.replay(vec![f.created(), f.added(role)]),
+                Some(Membership {
+                    roles: [role].into_iter().collect()
+                })
+            );
         }
+    }
+
+    #[test]
+    fn unassigning_last_role_and_rejoining_leave_roleless_membership() {
+        let f = Fixture::new();
+        let added = OrganizationEvent::MemberAdded {
+            organization_id: f.org,
+            member_id: f.user,
+            authority: f.authority,
+            timestamp: f.time,
+        };
+        let unassigned = OrganizationEvent::RoleUnassigned {
+            organization_id: f.org,
+            member_id: f.user,
+            role: MembershipRole::Admin,
+            authority: f.authority,
+            timestamp: f.time,
+        };
+        assert_eq!(
+            f.replay(vec![
+                f.created(),
+                f.added(MembershipRole::Admin),
+                unassigned
+            ]),
+            Some(Membership::default())
+        );
+        assert_eq!(
+            f.replay(vec![
+                f.created(),
+                f.added(MembershipRole::Admin),
+                f.removed(),
+                added
+            ]),
+            Some(Membership::default())
+        );
     }
 
     #[test]
@@ -435,7 +538,9 @@ mod membership_tests {
                 f.removed(),
                 f.added(MembershipRole::Member)
             ]),
-            Some(MembershipRole::Member)
+            Some(Membership {
+                roles: [MembershipRole::Member].into_iter().collect()
+            })
         );
     }
 
@@ -479,7 +584,9 @@ mod membership_tests {
                 other_user.removed(),
                 other_org.deleted()
             ]),
-            Some(MembershipRole::Member)
+            Some(Membership {
+                roles: [MembershipRole::Member].into_iter().collect()
+            })
         );
     }
 }

@@ -33,7 +33,7 @@ export function ExpenseApp(handle: Handle) {
       handle.update();
       redirectToSignIn();
     });
-    for (const kind of ["Created", "Deleted", "MemberAdded", "MemberRemoved", "MemberRoleChanged"]) {
+    for (const kind of ["Created", "Deleted", "MemberAdded", "MemberRemoved"]) {
       feed.addEventListener(kind, raw => {
         try {
           const event = fromJsonString(OrganizationEventSchema, (raw as MessageEvent<string>).data);
@@ -73,7 +73,7 @@ export function ExpenseApp(handle: Handle) {
   });
 
   return () => {
-    const choices = [...organizations.values()].filter(org => org.role).sort((a, b) => a.name.localeCompare(b.name));
+    const choices = [...organizations.values()].filter(org => org.member).sort((a, b) => a.name.localeCompare(b.name));
     return <main className="expense-page expense-page--compact">
       <header className="expense-header">
         <h1 className="expense-brand"><img className="expense-mark" src="/logo.svg" alt="" />Monkesto Expense</h1>

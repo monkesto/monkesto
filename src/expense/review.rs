@@ -62,12 +62,12 @@ pub(super) async fn eligible_departments(
     organization: OrganizationId,
     user: UserId,
 ) -> Result<HashSet<DepartmentId>, BoxError> {
-    if !super::current_member(
-        state
-            .organization_service
-            .membership(organization, user)
-            .await?,
-    ) {
+    if state
+        .organization_service
+        .membership(organization, user)
+        .await?
+        .is_none()
+    {
         return Ok(HashSet::new());
     }
     Ok(state
@@ -99,13 +99,13 @@ async fn queue_access(
     organization: OrganizationId,
     user: UserId,
 ) -> Result<QueueAccess, BoxError> {
-    let role = state
+    let membership = state
         .organization_service
         .membership(organization, user)
         .await?;
     let store = state.expense_store.organization(organization);
-    let current_member = super::current_member(role);
-    let admin = super::admin_access(organization, role).is_some();
+    let current_member = membership.is_some();
+    let admin = super::admin_access(organization, membership.as_ref());
     let treasury = current_member && store.has_treasury_assignment(user).await?;
     let departments = if current_member {
         store.approver_departments(user).await?

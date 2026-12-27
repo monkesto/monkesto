@@ -29,14 +29,16 @@ message StoredOrganizationEvent {
     required .proto.id.ident.ProtoIdent organization_id = 1;
     required .proto.id.ident.ProtoIdent invitee_id = 2;
     required .proto.id.ident.ProtoIdent invite_id = 3;
-    required MembershipRole role = 4;
+    optional MembershipRole role = 4;
+    repeated MembershipRole roles = 5;
   }
 
   message UserInvitedByEmail {
     required .proto.id.ident.ProtoIdent organization_id = 1;
     required string invitee_email = 2;
     required .proto.id.ident.ProtoIdent invite_id = 3;
-    required MembershipRole role = 4;
+    optional MembershipRole role = 4;
+    repeated MembershipRole roles = 5;
   }
 
   message InvitationRevoked {
@@ -48,7 +50,7 @@ message StoredOrganizationEvent {
     required .proto.id.ident.ProtoIdent organization_id = 1;
     required .proto.id.ident.ProtoIdent member_id = 2;
     reserved 3;
-    required MembershipRole role = 4;
+    optional MembershipRole role = 4; // Legacy initial role.
   }
 
   message InvitationAccepted {
@@ -87,6 +89,12 @@ message StoredOrganizationEvent {
     required MembershipRole role = 3;
   }
 
+  message RoleAssignment {
+    required .proto.id.ident.ProtoIdent organization_id = 1;
+    required .proto.id.ident.ProtoIdent member_id = 2;
+    required MembershipRole role = 3;
+  }
+
   required .monkesto.authority.Authority authority = 1;
   required .proto.time.timestamp.ProtoTimestamp timestamp = 2;
 
@@ -106,5 +114,7 @@ message StoredOrganizationEvent {
     OwnerAdded owner_added = 16;
     OwnerRemoved owner_removed = 17;
     MemberRoleChanged member_role_changed = 18;
+    RoleAssignment role_assigned = 19;
+    RoleAssignment role_unassigned = 20;
   }
 }
