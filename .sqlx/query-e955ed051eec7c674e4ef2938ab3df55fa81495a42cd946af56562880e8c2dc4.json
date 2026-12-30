@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CREATE TABLE IF NOT EXISTS authz.authz_role (\n            id TEXT PRIMARY KEY, name BYTEA NOT NULL, latest_event_id BIGINT NOT NULL\n        )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e955ed051eec7c674e4ef2938ab3df55fa81495a42cd946af56562880e8c2dc4"
+}

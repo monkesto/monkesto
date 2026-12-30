@@ -36,6 +36,7 @@ pub async fn create_organization(
         .organization_service
         .create_organization(
             OrganizationId::new(),
+            InviteId::new(),
             Email::try_new(form.admin_email)?,
             name,
             Authority::Direct(Actor::User(user_id)),

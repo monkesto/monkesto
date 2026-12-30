@@ -249,7 +249,7 @@ impl AuthnService {
     ) -> Result<Self, AuthConnectError> {
         sqlx::query!(
             r#"
-            CREATE TABLE IF NOT EXISTS users (
+            CREATE TABLE IF NOT EXISTS authn.users (
                 id TEXT PRIMARY KEY,
                 email TEXT NOT NULL,
                 webauthn_uuid UUID NOT NULL
@@ -261,7 +261,7 @@ impl AuthnService {
 
         sqlx::query!(
             r#"
-            CREATE TABLE IF NOT EXISTS passkeys (
+            CREATE TABLE IF NOT EXISTS authn.passkeys (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
                 passkey BYTEA NOT NULL,
@@ -274,7 +274,7 @@ impl AuthnService {
 
         sqlx::query!(
             r#"
-            CREATE TABLE IF NOT EXISTS verification_codes (
+            CREATE TABLE IF NOT EXISTS authn.verification_codes (
                 email TEXT NOT NULL PRIMARY KEY ,
                 code int4 NOT NULL,
                 timestamp TIMESTAMP NOT NULL DEFAULT now()
@@ -321,7 +321,7 @@ impl AuthnService {
         let code = rand::rng().random_range(100_000..999_999);
         sqlx::query!(
                 r#"
-                INSERT INTO verification_codes (email, code) VALUES ($1, $2)
+                INSERT INTO authn.verification_codes (email, code) VALUES ($1, $2)
                 ON CONFLICT(email) DO UPDATE SET code = EXCLUDED.code, timestamp = EXCLUDED.timestamp
                 "#,
                 email as &Email,
@@ -358,7 +358,7 @@ impl AuthnService {
     pub async fn verify_user_code(&self, code: i32, email: &Email) -> Result<bool, UserError> {
         let db_code = sqlx::query_scalar!(
             r#"
-            SELECT code from verification_codes where email = $1 AND timestamp >= NOW() - INTERVAL '15 minutes';
+            SELECT code from authn.verification_codes where email = $1 AND timestamp >= NOW() - INTERVAL '15 minutes';
             "#,
             email as &Email
         )
@@ -381,7 +381,7 @@ impl AuthnService {
             timer.tick().await;
             let res = sqlx::query!(
                 r#"
-            DELETE FROM verification_codes WHERE timestamp < NOW() - INTERVAL '15 minutes'
+            DELETE FROM authn.verification_codes WHERE timestamp < NOW() - INTERVAL '15 minutes'
             "#
             )
             .execute(&self.projection_pool)
@@ -450,7 +450,7 @@ impl AuthnService {
     pub async fn get_all_credentials(&self) -> Result<Vec<CorePasskey>, PasskeyError> {
         let passkeys = sqlx::query_scalar!(
             r#"
-            SELECT passkey as "passkey: CorePasskey" FROM passkeys
+            SELECT passkey as "passkey: CorePasskey" FROM authn.passkeys
         "#
         )
         .fetch_all(&self.projection_pool)
@@ -462,7 +462,7 @@ impl AuthnService {
     pub async fn email_exists(&self, email: &Email) -> UserResult<bool> {
         Ok(sqlx::query_scalar!(
             r#"
-            SELECT EXISTS(SELECT 1 FROM users WHERE email = $1) as "exists!"
+            SELECT EXISTS(SELECT 1 FROM authn.users WHERE email = $1) as "exists!"
         "#,
             email.as_ref()
         )
@@ -474,7 +474,7 @@ impl AuthnService {
         let user = sqlx::query_as!(
             UserState,
             r#"
-            SELECT id as "id: UserId", email as "email: Email", webauthn_uuid FROM users WHERE id = $1
+            SELECT id as "id: UserId", email as "email: Email", webauthn_uuid FROM authn.users WHERE id = $1
         "#,
             user_id as UserId
         )
@@ -492,7 +492,7 @@ impl AuthnService {
         let users = sqlx::query_as!(
             UserState,
             r#"
-            SELECT id as "id: UserId", email as "email: Email", webauthn_uuid FROM users WHERE id = ANY($1)
+            SELECT id as "id: UserId", email as "email: Email", webauthn_uuid FROM authn.users WHERE id = ANY($1)
         "#,
             ids as &[UserId]
         )
@@ -505,7 +505,7 @@ impl AuthnService {
     pub async fn lookup_user_id(&self, email: &Email) -> UserResult<UserId> {
         let id = sqlx::query_scalar!(
             r#"
-            SELECT id as "id: UserId" FROM users WHERE email = $1
+            SELECT id as "id: UserId" FROM authn.users WHERE email = $1
         "#,
             email as &Email
         )
@@ -539,7 +539,7 @@ impl AuthnService {
         let passkeys = sqlx::query_as!(
             PasskeyState,
             r#"
-            SELECT id as "id: PasskeyId", user_id as "user_id: UserId", passkey as "passkey: CorePasskey" FROM passkeys WHERE user_id = $1
+            SELECT id as "id: PasskeyId", user_id as "user_id: UserId", passkey as "passkey: CorePasskey" FROM authn.passkeys WHERE user_id = $1
         "#,
         user_id as UserId)
             .fetch_all(&self.projection_pool)
@@ -555,7 +555,7 @@ impl AuthnService {
         Ok(sqlx::query_as!(
             PasskeyState,
             r#"
-            SELECT user_id as "user_id: UserId", id as "id: PasskeyId", passkey as "passkey: CorePasskey" FROM passkeys WHERE credential_id = $1
+            SELECT user_id as "user_id: UserId", id as "id: PasskeyId", passkey as "passkey: CorePasskey" FROM authn.passkeys WHERE credential_id = $1
         "#,
         credential_id.as_ref())
             .fetch_optional(&self.projection_pool)
@@ -614,7 +614,7 @@ impl EventListener<PgEventId, AuthnEvent> for AuthnService {
             } => {
                 sqlx::query!(
                     r#"
-                    INSERT INTO users (id, email, webauthn_uuid) VALUES($1, $2, $3) ON CONFLICT DO NOTHING
+                    INSERT INTO authn.users (id, email, webauthn_uuid) VALUES($1, $2, $3) ON CONFLICT DO NOTHING
                 "#,
                     user_id as UserId,
                     email as Email,
@@ -626,7 +626,7 @@ impl EventListener<PgEventId, AuthnEvent> for AuthnService {
             AuthnEvent::UserDeleted { user_id, .. } => {
                 sqlx::query!(
                     r#"
-                    DELETE FROM users where id = $1
+                    DELETE FROM authn.users where id = $1
                 "#,
                     user_id as UserId
                 )
@@ -640,7 +640,7 @@ impl EventListener<PgEventId, AuthnEvent> for AuthnService {
                 ..
             } => {
                 sqlx::query!(r#"
-                    INSERT INTO passkeys (id, user_id, passkey, credential_id) VALUES($1, $2, $3, $4) ON CONFLICT DO NOTHING
+                    INSERT INTO authn.passkeys (id, user_id, passkey, credential_id) VALUES($1, $2, $3, $4) ON CONFLICT DO NOTHING
                 "#,
                 passkey_id as PasskeyId,
                 user_id as UserId,
@@ -652,7 +652,7 @@ impl EventListener<PgEventId, AuthnEvent> for AuthnService {
             AuthnEvent::PasskeyDeleted { passkey_id, .. } => {
                 sqlx::query!(
                     r#"
-                    DELETE FROM passkeys where id = $1
+                    DELETE FROM authn.passkeys where id = $1
                 "#,
                     passkey_id as PasskeyId
                 )

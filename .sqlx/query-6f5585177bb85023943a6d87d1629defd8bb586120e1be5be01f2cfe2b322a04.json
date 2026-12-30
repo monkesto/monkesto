@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM organization.organization_members WHERE organization_id = $1 AND member_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6f5585177bb85023943a6d87d1629defd8bb586120e1be5be01f2cfe2b322a04"
+}

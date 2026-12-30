@@ -3,7 +3,8 @@ use crate::authority::{Actor, Authority};
 use crate::journal::JournalId;
 use crate::journal::error::JournalError;
 use crate::journal::file::FileId;
-use crate::journal::layout::layout;
+use crate::journal::layout::organization_layout;
+use crate::organization::OrganizationId;
 use crate::{BackendType, StateType};
 use axum::extract::{Path, State};
 use axum_login::AuthSession;
@@ -13,26 +14,23 @@ use std::str::FromStr;
 pub async fn import_jewel_page(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path((journal_id, file_id)): Path<(String, String)>,
+    Path((org_id, journal_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Markup, JournalError> {
     let user = get_user(session)?;
     let authority = Authority::Direct(Actor::User(user.id));
+    let org_id = OrganizationId::from_str(&org_id)?;
     let journal_id = JournalId::from_str(&journal_id)?;
     let file_id = FileId::from_str(&file_id)?;
-    state
-        .journal_service
-        .authorize_jewel_import(journal_id, file_id, authority)
-        .await?;
     let file = state
         .journal_service
-        .get_file(file_id, journal_id, authority)
+        .authorize_jewel_import(org_id, journal_id, file_id, authority)
         .await?;
     let (journal, _, _) = state
         .journal_service
-        .get_journal(journal_id, authority)
+        .get_journal(org_id, journal_id, authority)
         .await?;
     let content = html! {
-        main id="jewel-import" data-url=(format!("/journal/{journal_id}/file/{file_id}/import_jewel"))
+        main id="jewel-import" data-url=(format!("/journal/{org_id}/{journal_id}/file/{file_id}/import_jewel"))
             class="mx-auto max-w-4xl space-y-6 text-gray-900 dark:text-gray-100" {
             div {
                 h1 class="text-2xl font-semibold" { "Import Jewel database" }
@@ -64,7 +62,7 @@ pub async fn import_jewel_page(
                         class="rounded-md bg-indigo-600 px-5 py-2 font-medium text-white hover:bg-indigo-700 disabled:opacity-50" { "Import records" }
                 }
             }
-            a id="jewel-complete" hidden href=(format!("/journal/{journal_id}"))
+            a id="jewel-complete" hidden href=(format!("/journal/{org_id}/{journal_id}"))
                 class="inline-block rounded-md bg-indigo-600 px-5 py-2 font-medium text-white hover:bg-indigo-700" { "Open journal" }
             button id="jewel-retry" hidden type="button"
                 class="rounded-md border border-gray-300 px-5 py-2 font-medium dark:border-gray-700" { "Check status and retry" }
@@ -72,10 +70,10 @@ pub async fn import_jewel_page(
         }
         script { (PreEscaped(include_str!("import.js"))) }
     };
-    Ok(layout(
+    Ok(organization_layout(
         Some(journal.name.as_ref()),
-        true,
-        Some(journal_id.as_str()),
+        Some(org_id),
+        Some(journal_id),
         content,
     ))
 }

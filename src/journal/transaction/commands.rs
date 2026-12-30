@@ -6,6 +6,7 @@ use crate::journal::error::{JournalError, TransactionValidationError};
 use crate::journal::transaction::entry::{EntryKind, EntrySide, TransactionEntries};
 use crate::journal::transaction::memo::Memo;
 use crate::journal::transaction::{FinancialPeriod, TransactionEntry, TransactionId};
+use crate::organization::OrganizationId;
 use crate::time::{DefaultTimeProvider, TimeProvider};
 use crate::{BackendType, StateType};
 use axum::Json;
@@ -69,10 +70,11 @@ fn parse_amount(amount: &str) -> Result<u64, TransactionValidationError> {
 pub async fn transact(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path(id): Path<String>,
+    Path((org_id, journal_id)): Path<(String, String)>,
     request: Result<Json<TransactRequest>, JsonRejection>,
 ) -> Result<Redirect, JournalError> {
-    let journal_id = JournalId::from_str(&id)?;
+    let org_id = OrganizationId::from_str(&org_id)?;
+    let journal_id = JournalId::from_str(&journal_id)?;
     let user = get_user(session)?;
     let authority = Authority::Direct(Actor::User(user.id));
     let Json(request) =
@@ -135,8 +137,9 @@ pub async fn transact(
     let event_id = state
         .journal_service
         .create_transaction(
-            TransactionId::new(),
+            org_id,
             journal_id,
+            TransactionId::new(),
             TransactionEntries(entries),
             request.period,
             memo,
@@ -147,7 +150,9 @@ pub async fn transact(
 
     state.journal_service.wait_for(event_id).await;
 
-    Ok(Redirect::to(&format!("/journal/{journal_id}/transaction")))
+    Ok(Redirect::to(&format!(
+        "/journal/{org_id}/{journal_id}/transaction"
+    )))
 }
 
 #[cfg(test)]

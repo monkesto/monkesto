@@ -1,7 +1,7 @@
 CREATE TABLE party_stream (
-    journal_id TEXT NOT NULL REFERENCES journal_stream(journal_id),
-    party_id TEXT NOT NULL,
+    organization_id TEXT,
+    party_id TEXT,
     version BIGINT NOT NULL,
     valid bool NOT NULL,
-    PRIMARY KEY (journal_id, party_id)
+    PRIMARY KEY (organization_id, party_id)
 );

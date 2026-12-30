@@ -320,6 +320,7 @@ mod tests {
         decision: ReviewDecision,
         expected_jobs: usize,
     ) -> Result<(OrganizationId, Vec<CapturedEmail>), BoxError> {
+        sqlx::query("CREATE SCHEMA authn").execute(pool).await?;
         let auth_store = AuthnEventStore::try_new(pool.clone()).await?;
         let authn =
             AuthnService::try_new(pool.clone(), &auth_store, EmailService::disabled()).await?;

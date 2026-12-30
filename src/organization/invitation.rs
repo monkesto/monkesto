@@ -390,12 +390,12 @@ impl OrganizationService {
         let mut invitations = Vec::new();
 
         let id_invites = sqlx::query!(
-            r#"SELECT organization_id as "organization_id: OrganizationId", invite_id as "invite_id: InviteId" FROM pending_direct_id_organization_invitations WHERE invitee_id = $1"#,
+            r#"SELECT organization_id as "organization_id: OrganizationId", invite_id as "invite_id: InviteId" FROM organization.pending_direct_id_organization_invitations WHERE invitee_id = $1"#,
             user_id as UserId
         ).fetch_all(&self.projection_pool).await?;
 
         let email_invites = sqlx::query!(
-            r#"SELECT organization_id as "organization_id: OrganizationId", invite_id as "invite_id: InviteId" FROM pending_direct_email_organization_invitations WHERE invitee_email = $1"#,
+            r#"SELECT organization_id as "organization_id: OrganizationId", invite_id as "invite_id: InviteId" FROM organization.pending_direct_email_organization_invitations WHERE invitee_email = $1"#,
             invitee_email as Email
         ).fetch_all(&self.projection_pool).await?;
 

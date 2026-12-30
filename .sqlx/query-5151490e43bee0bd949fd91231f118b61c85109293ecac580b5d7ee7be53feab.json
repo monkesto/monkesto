@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM authz.authz_role_actor WHERE role_id = $1 AND actor = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5151490e43bee0bd949fd91231f118b61c85109293ecac580b5d7ee7be53feab"
+}

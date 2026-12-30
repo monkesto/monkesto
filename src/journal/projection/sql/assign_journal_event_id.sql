@@ -1,3 +1,5 @@
+ALTER TABLE journal_events ALTER COLUMN event_id DROP DEFAULT;
+
 CREATE OR REPLACE FUNCTION assign_journal_event_id() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -6,7 +8,7 @@ BEGIN
     END IF;
     -- Keep this lock until commit. The projection uses a different lock so it can
     -- process committed events while an append is in progress.
-    PERFORM pg_advisory_xact_lock(185745011, hashtext(NEW.journal_id));
+    PERFORM pg_advisory_xact_lock(185745011, hashtext(NEW.organization_id));
     NEW.event_id := nextval('journal_events_event_id_seq');
     RETURN NEW;
 END;

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT FROM journal_events\n                 WHERE organization_id = $1 AND stream_type = $2 AND stream_id = $3) as \"exists!\" ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int2",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "567e4fc5fe4f887fff2a38a8fbe86dfcea3bcd2b26e8c4d211c5cfe72132b264"
+}

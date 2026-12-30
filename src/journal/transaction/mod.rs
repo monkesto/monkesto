@@ -1,3 +1,4 @@
+use crate::organization::OrganizationId;
 pub mod commands;
 pub mod entry;
 pub mod memo;
@@ -13,20 +14,23 @@ id!(TransactionId, Ident::new16());
 pub fn router() -> Router<crate::StateType> {
     Router::new()
         .route(
-            "/journal/{id}/transaction",
+            "/journal/{org_id}/{journal_id}/transaction",
             get(views::transaction_list_page),
         )
-        .route("/journal/{id}/transaction", post(commands::transact))
+        .route(
+            "/journal/{org_id}/{journal_id}/transaction",
+            post(commands::transact),
+        )
         .route_layer(login_required!(crate::BackendType, login_url = "/signin"))
 }
 
 use crate::authority::Authority;
 use crate::id;
 use crate::journal::activity::scope::ActivityScope;
-use crate::journal::error::{JournalError, JournalResult, TransactionValidationError};
+use crate::journal::error::{JournalResult, TransactionValidationError};
 use crate::journal::event::JournalDomainEvent;
 use crate::journal::service::stream_lock::{
-    append_creation_event_in_tx, assert_multiple_streams_exist,
+    append_creation_event_in_tx, assert_multiple_streams_exist, assert_stream_exists,
 };
 use crate::journal::service::{EventId, EventType, JournalService, StreamType};
 use crate::journal::transaction::entry::TransactionEntries;
@@ -117,7 +121,7 @@ impl<'r> Decode<'r, Postgres> for FinancialPeriod {
 }
 
 pub struct TransactionState {
-    pub id: TransactionId,
+    pub transaction_id: TransactionId,
     #[expect(unused)]
     pub journal_id: JournalId,
     pub entries: TransactionEntries,
@@ -128,8 +132,9 @@ impl JournalService {
     #[allow(clippy::too_many_arguments)]
     pub async fn create_transaction(
         &self,
-        transaction_id: TransactionId,
+        org_id: OrganizationId,
         journal_id: JournalId,
+        transaction_id: TransactionId,
         entries: TransactionEntries,
         period: FinancialPeriod,
         memo: Option<Memo>,
@@ -138,11 +143,14 @@ impl JournalService {
     ) -> JournalResult<EventId> {
         let mut tx = self.pool.begin().await?;
 
-        self.check_permissions_in_tx(
+        self.validate_permissions(org_id, authority, Permissions::CREATE)
+            .await?;
+        assert_stream_exists(
             &mut tx,
+            org_id,
+            Some(journal_id),
             journal_id,
-            authority,
-            Permissions::APPEND_TRANSACTION,
+            StreamType::Journal,
         )
         .await?;
 
@@ -193,26 +201,26 @@ impl JournalService {
             return Err(TransactionValidationError::ImbalancedTransaction.into());
         }
 
-        assert_multiple_streams_exist(&mut tx, journal_id, &account_ids, StreamType::Account)
+        assert_multiple_streams_exist(&mut tx, org_id, None, &account_ids, StreamType::Account)
             .await?;
 
-        assert_multiple_streams_exist(&mut tx, journal_id, &activity_ids, StreamType::Activity)
+        assert_multiple_streams_exist(&mut tx, org_id, None, &activity_ids, StreamType::Activity)
             .await?;
 
-        assert_multiple_streams_exist(&mut tx, journal_id, &fund_ids, StreamType::Fund).await?;
+        assert_multiple_streams_exist(&mut tx, org_id, None, &fund_ids, StreamType::Fund).await?;
 
-        assert_multiple_streams_exist(&mut tx, journal_id, &party_ids, StreamType::Party).await?;
+        assert_multiple_streams_exist(&mut tx, org_id, None, &party_ids, StreamType::Party).await?;
 
         let event_id = append_creation_event_in_tx(
             &mut tx,
             JournalDomainEvent::TransactionCreated {
+                organization_id: org_id,
                 transaction_id,
                 journal_id,
                 period,
                 memo,
                 entries,
             },
-            None,
             authority,
             timestamp,
             None,
@@ -225,37 +233,34 @@ impl JournalService {
 
     pub async fn list_journal_transactions(
         &self,
+        org_id: OrganizationId,
         journal_id: JournalId,
         authority: Authority,
     ) -> JournalResult<Vec<(TransactionState, Authority, Timestamp)>> {
-        if !self
-            .get_effective_permissions(journal_id, authority)
-            .await?
-            .contains(Permissions::READ)
-        {
-            return Err(JournalError::Permissions(Permissions::READ));
-        }
+        self.validate_permissions(org_id, authority, Permissions::READ)
+            .await?;
 
         // TODO(Gabriel): pagination
         let transactions = sqlx::query!(
             r#"
-            SELECT t.id as "id: TransactionId", t.journal_id as "journal_id: JournalId", t.memo as "memo: Memo", t.entries as "entries: TransactionEntries", e.authority as "authority: Authority", e.timestamp as "timestamp: Timestamp", e.display_timestamp as "display_timestamp: Timestamp"
+            SELECT t.id as "transaction_id: TransactionId", t.journal_id as "journal_id: JournalId", t.memo as "memo: Memo", t.entries as "entries: TransactionEntries", e.authority as "authority: Authority", e.timestamp as "timestamp: Timestamp", e.display_timestamp as "display_timestamp: Timestamp"
             FROM transactions t
             INNER JOIN journal_events e
-                ON e.stream_id = t.id AND t.journal_id = $1 AND e.stream_type = $2 AND e.event_type = $3
-            WHERE t.journal_id = $1
+                ON e.organization_id = t.organization_id AND e.journal_id = t.journal_id AND e.stream_id = t.id AND e.stream_type = $2 AND e.event_type = $3
+            WHERE t.organization_id = $4 AND t.journal_id = $1
             ORDER BY COALESCE(e.display_timestamp, e.timestamp) DESC
             "#,
             journal_id as JournalId,
             StreamType::Transaction as i16,
             EventType::TransactionCreated as i16,
+            org_id as OrganizationId,
         )
             .fetch_all(self.pool())
             .await?.into_iter().map(|t| {
             let timestamp = t.display_timestamp.unwrap_or(t.timestamp);
 
             (TransactionState {
-                id: t.id,
+                transaction_id: t.transaction_id,
                 journal_id,
                 entries: t.entries,
                 memo: t.memo,

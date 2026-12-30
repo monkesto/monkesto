@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    INSERT INTO authn.users (id, email, webauthn_uuid) VALUES($1, $2, $3) ON CONFLICT DO NOTHING\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "03690198efe2234191d22a90051d037434a29e4d5f9362cf90bb3f1ee6bfde7a"
+}

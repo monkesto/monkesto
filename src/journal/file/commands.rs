@@ -3,6 +3,7 @@ use crate::authority::{Actor, Authority};
 use crate::journal::error::JournalError;
 use crate::journal::file::{FileId, ObjectStore};
 use crate::journal::{JournalId, Permissions};
+use crate::organization::OrganizationId;
 use crate::time::{DefaultTimeProvider, TimeProvider};
 use crate::{BackendType, StateType};
 use aws_sdk_s3::presigning::PresigningConfig;
@@ -34,19 +35,29 @@ pub struct UploadLink {
 pub async fn upload_file(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path(id): Path<String>,
+    Path((org_id, journal_id)): Path<(String, String)>,
     Json(form): Json<UploadFileForm>,
 ) -> Result<Json<UploadLink>, JournalError> {
     if form.file_size > 1024 * 1024 * 50 {
         Err(JournalError::S3("File too large! 50 MB max".to_string()))?;
     }
 
-    let journal_id = JournalId::from_str(&id)?;
+    let org_id = OrganizationId::from_str(&org_id)?;
+    let journal_id = JournalId::from_str(&journal_id)?;
     let user = get_user(session)?;
     let user_authority = Authority::Direct(Actor::User(user.id));
 
+    state
+        .journal_service
+        .validate_permissions(org_id, user_authority, Permissions::UPLOAD_FILE)
+        .await?;
+    state
+        .journal_service
+        .get_journal(org_id, journal_id, user_authority)
+        .await?;
+    validate_file_name(&form.file_name)?;
     let file_id = FileId::new();
-    let file_key = format!("{}/{}-{}", journal_id, file_id, form.file_name);
+    let file_key = format!("{org_id}/{journal_id}/{file_id}-{}", form.file_name);
 
     let upload_url = match state.journal_service.object_store() {
         ObjectStore::S3 {
@@ -70,25 +81,18 @@ pub async fn upload_file(
         }
         ObjectStore::Local { .. } => {
             format!(
-                "/journal/{}/file/localupload?file_key={}",
-                journal_id, file_key
+                "/journal/{org_id}/{journal_id}/file/localupload?{}",
+                url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("file_key", &file_key)
+                    .finish()
             )
         }
     };
 
-    if state
-        .journal_service
-        .get_effective_permissions(journal_id, user_authority)
-        .await?
-        .contains(Permissions::UPLOAD_FILE)
-    {
-        Ok(Json(UploadLink {
-            upload_url,
-            file_key,
-        }))
-    } else {
-        Err(JournalError::Permissions(Permissions::UPLOAD_FILE))?
-    }
+    Ok(Json(UploadLink {
+        upload_url,
+        file_key,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -99,51 +103,51 @@ pub struct LocalUploadQuery {
 pub async fn localstore_file_handler(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path(id): Path<String>,
+    Path((org_id, journal_id)): Path<(String, String)>,
     Query(query): Query<LocalUploadQuery>,
     request: Request<Body>,
 ) -> Result<StatusCode, JournalError> {
-    let callback_url = &format!("/journal/{}/file", id);
-
     if let ObjectStore::Local { storage_directory } = state.journal_service.object_store() {
-        let journal_id = JournalId::from_str(&id)?;
+        let org_id = OrganizationId::from_str(&org_id)?;
+        let journal_id = JournalId::from_str(&journal_id)?;
         let user = get_user(session)?;
         let user_authority = Authority::Direct(Actor::User(user.id));
 
-        if state
+        state
             .journal_service
-            .get_effective_permissions(journal_id, user_authority)
-            .await?
-            .contains(Permissions::UPLOAD_FILE)
-        {
-            let file_path = storage_directory.join(query.file_key);
+            .validate_permissions(org_id, user_authority, Permissions::UPLOAD_FILE)
+            .await?;
+        state
+            .journal_service
+            .get_journal(org_id, journal_id, user_authority)
+            .await?;
+        parse_file_key(org_id, journal_id, &query.file_key)?;
 
-            if let Some(parent) = file_path.parent() {
-                create_dir_all(parent)
-                    .await
-                    .map_err(|e| JournalError::S3(e.to_string()))?;
-            }
+        let file_path = storage_directory.join(query.file_key);
 
-            let mut file = File::create(file_path)
+        if let Some(parent) = file_path.parent() {
+            create_dir_all(parent)
                 .await
                 .map_err(|e| JournalError::S3(e.to_string()))?;
-
-            let mut request_stream = request.into_body().into_data_stream();
-            while let Some(chunk_result) = request_stream.next().await {
-                let chunk = chunk_result.map_err(|e| JournalError::S3(e.to_string()))?;
-                file.write_all(&chunk)
-                    .await
-                    .map_err(|e| JournalError::S3(e.to_string()))?;
-            }
-
-            file.flush()
-                .await
-                .map_err(|e| JournalError::S3(e.to_string()))?;
-
-            Ok(StatusCode::OK)
-        } else {
-            Err(JournalError::Permissions(Permissions::UPLOAD_FILE))?
         }
+
+        let mut file = File::create(file_path)
+            .await
+            .map_err(|e| JournalError::S3(e.to_string()))?;
+
+        let mut request_stream = request.into_body().into_data_stream();
+        while let Some(chunk_result) = request_stream.next().await {
+            let chunk = chunk_result.map_err(|e| JournalError::S3(e.to_string()))?;
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| JournalError::S3(e.to_string()))?;
+        }
+
+        file.flush()
+            .await
+            .map_err(|e| JournalError::S3(e.to_string()))?;
+
+        Ok(StatusCode::OK)
     } else {
         Err(JournalError::S3("bad request".to_string()))?
     }
@@ -157,12 +161,24 @@ pub struct RecordFileUploadForm {
 pub async fn record_file_upload(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path(id): Path<String>,
+    Path((org_id, journal_id)): Path<(String, String)>,
     Json(form): Json<RecordFileUploadForm>,
 ) -> Result<Redirect, JournalError> {
-    let callback_url = &format!("/journal/{}/file", id);
+    let callback_url = &format!("/journal/{org_id}/{journal_id}/file");
 
-    let k = form.file_key.splitn(2, '-').collect::<Vec<_>>();
+    let org_id = OrganizationId::from_str(&org_id)?;
+    let journal_id = JournalId::from_str(&journal_id)?;
+    let user = get_user(session)?;
+    let user_authority = Authority::Direct(Actor::User(user.id));
+    state
+        .journal_service
+        .validate_permissions(org_id, user_authority, Permissions::UPLOAD_FILE)
+        .await?;
+    state
+        .journal_service
+        .get_journal(org_id, journal_id, user_authority)
+        .await?;
+    let (file_id, file_name) = parse_file_key(org_id, journal_id, &form.file_key)?;
 
     let hash = match state.journal_service.object_store() {
         ObjectStore::S3 {
@@ -202,20 +218,12 @@ pub async fn record_file_upload(
         }
     };
 
-    let file_id = FileId::from_str(k[0].splitn(2, '/').collect::<Vec<_>>()[1])?;
-
-    let journal_id = JournalId::from_str(&id)?;
-
-    let file_name = k[1];
-
-    let user = get_user(session)?;
-    let user_authority = Authority::Direct(Actor::User(user.id));
-
     let event_id = state
         .journal_service
         .upload_file(
-            file_id,
+            org_id,
             journal_id,
+            file_id,
             *hash.as_array::<16>().ok_or_else(|| {
                 JournalError::S3("incorrect file hash length, expected 16 bytes".to_string())
             })?,
@@ -233,9 +241,10 @@ pub async fn record_file_upload(
 pub async fn delete_file(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path((journal_id, file_id)): Path<(String, String)>,
+    Path((org_id, journal_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Redirect, JournalError> {
-    let callback_url = &format!("/journal/{}/file", journal_id);
+    let callback_url = &format!("/journal/{org_id}/{journal_id}/file");
+    let org_id = OrganizationId::from_str(&org_id)?;
 
     let journal_id = JournalId::from_str(&journal_id)?;
     let file_id = FileId::from_str(&file_id)?;
@@ -244,50 +253,62 @@ pub async fn delete_file(
 
     let file_key = state
         .journal_service
-        .get_file(file_id, journal_id, user_authority)
+        .get_file(org_id, journal_id, file_id, user_authority)
         .await?
         .key();
 
-    if state
+    let event_id = state
         .journal_service
-        .get_effective_permissions(journal_id, user_authority)
-        .await?
-        .contains(Permissions::UPLOAD_FILE)
-    {
-        let event_id = state
-            .journal_service
-            .delete_file(
-                file_id,
-                journal_id,
-                user_authority,
-                DefaultTimeProvider.get_time(),
-            )
-            .await?;
+        .delete_file(
+            org_id,
+            journal_id,
+            file_id,
+            user_authority,
+            DefaultTimeProvider.get_time(),
+        )
+        .await?;
 
-        match state.journal_service.object_store() {
-            ObjectStore::S3 {
-                s3_client,
-                bucket_name,
-            } => {
-                s3_client
-                    .delete_object()
-                    .bucket(bucket_name)
-                    .key(&file_key)
-                    .send()
-                    .await
-                    .map_err(|e| JournalError::S3(e.to_string()))?;
-            }
-            ObjectStore::Local { storage_directory } => {
-                remove_file(storage_directory.join(&file_key))
-                    .await
-                    .map_err(|e| JournalError::S3(e.to_string()))?;
-            }
+    match state.journal_service.object_store() {
+        ObjectStore::S3 {
+            s3_client,
+            bucket_name,
+        } => {
+            s3_client
+                .delete_object()
+                .bucket(bucket_name)
+                .key(&file_key)
+                .send()
+                .await
+                .map_err(|e| JournalError::S3(e.to_string()))?;
         }
-
-        state.journal_service.wait_for(event_id).await;
-
-        Ok(Redirect::to(callback_url))
-    } else {
-        Err(JournalError::Permissions(Permissions::UPLOAD_FILE))?
+        ObjectStore::Local { storage_directory } => {
+            remove_file(storage_directory.join(&file_key))
+                .await
+                .map_err(|e| JournalError::S3(e.to_string()))?;
+        }
     }
+
+    state.journal_service.wait_for(event_id).await;
+
+    Ok(Redirect::to(callback_url))
+}
+
+fn validate_file_name(file_name: &str) -> Result<(), JournalError> {
+    if file_name.is_empty() || file_name.contains(['/', '\\', '\0']) {
+        return Err(JournalError::InvalidFileKey);
+    }
+    Ok(())
+}
+
+fn parse_file_key(
+    org_id: OrganizationId,
+    journal_id: JournalId,
+    key: &str,
+) -> Result<(FileId, &str), JournalError> {
+    let (file_id, file_name) = key
+        .strip_prefix(&format!("{org_id}/{journal_id}/"))
+        .and_then(|name| name.split_once('-'))
+        .ok_or(JournalError::InvalidFileKey)?;
+    validate_file_name(file_name)?;
+    Ok((file_id.parse()?, file_name))
 }

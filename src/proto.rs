@@ -108,6 +108,8 @@ pub mod time {
 
 #[derive(Debug, Error, PartialEq)]
 pub enum DecodeError {
+    #[error("deposit submission requires the organization ID from its event row")]
+    MissingDepositOrganization,
     #[error("failed to deserialize the error")]
     Deserialize,
     #[error("missing an enum value")]

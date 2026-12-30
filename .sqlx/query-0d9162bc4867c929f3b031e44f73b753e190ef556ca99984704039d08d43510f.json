@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE journal_projection_checkpoint\n                 SET retry_after = now() + interval '5 seconds'\n                 WHERE organization_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0d9162bc4867c929f3b031e44f73b753e190ef556ca99984704039d08d43510f"
+}

@@ -3,7 +3,8 @@ use crate::authority::{Actor, Authority};
 use crate::journal::JournalId;
 use crate::journal::error::JournalError;
 use crate::journal::file::{FileId, ObjectStore};
-use crate::journal::layout::layout;
+use crate::journal::layout::organization_layout;
+use crate::organization::OrganizationId;
 use crate::{BackendType, StateType};
 use aws_sdk_s3::presigning::PresigningConfig;
 use axum::body::Body;
@@ -20,11 +21,12 @@ use tokio_util::io::ReaderStream;
 pub async fn file_list_page(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path(id): Path<String>,
+    Path((org_id, journal_id)): Path<(String, String)>,
 ) -> Result<Markup, JournalError> {
     let user = get_user(session)?;
     let user_authority = Authority::Direct(Actor::User(user.id));
-    let journal_id = JournalId::from_str(&id)?;
+    let org_id = OrganizationId::from_str(&org_id)?;
+    let journal_id = JournalId::from_str(&journal_id)?;
 
     const UPLOAD_JS: &str = include_str!("upload.js");
 
@@ -44,7 +46,7 @@ pub async fn file_list_page(
         }
 
         div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" {
-            @match state.journal_service.list_journal_files(journal_id, user_authority).await {
+            @match state.journal_service.list_journal_files(org_id, journal_id, user_authority).await {
                 Ok(files) => {
                     @for (file, uploader, upload_timestamp) in files {
                         div
@@ -75,7 +77,7 @@ pub async fn file_list_page(
                             }
 
                             div class="mt-2 text-sm text-gray-600 dark:text-gray-400" {
-                                form method = "get" action=(format! ("/journal/{}/file/{}", journal_id, file.id)) class="space-y-6" {
+                                form method = "get" action=(format! ("/journal/{org_id}/{journal_id}/file/{}", file.file_id)) class="space-y-6" {
                                     button class="px-6 py-2 bg-indigo-600 text-white font-medium rounded-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 dark:bg-indigo-500 dark:hover:bg-indigo-400 dark:focus:ring-indigo-400 dark:ring-offset-gray-800" type="submit" {
                                         "Download"
                                     }
@@ -83,7 +85,7 @@ pub async fn file_list_page(
                             }
 
                             div class="mt-2 text-sm text-gray-600 dark:text-gray-400" {
-                                form method = "post" action=(format!("/journal/{}/file/{}/delete", id, file.id)) class="space-y-6" {
+                                form method = "post" action=(format!("/journal/{org_id}/{journal_id}/file/{}/delete", file.file_id)) class="space-y-6" {
                                     button class="px-6 py-2 bg-indigo-600 text-white font-medium rounded-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 dark:bg-indigo-500 dark:hover:bg-indigo-400 dark:focus:ring-indigo-400 dark:ring-offset-gray-800" type="submit" {
                                         "Delete"
                                     }
@@ -92,13 +94,13 @@ pub async fn file_list_page(
 
                             @if file.name.ends_with(".mdb") {
                                 div class="mt-2 text-sm text-gray-600 dark:text-gray-400" {
-                                    form method = "get" action=(format! ("/journal/{}/file/{}/jewel", journal_id, file.id)) class="space-y-6" {
+                                    form method = "get" action=(format! ("/journal/{org_id}/{journal_id}/file/{}/jewel", file.file_id)) class="space-y-6" {
                                         button class="px-6 py-2 bg-indigo-600 text-white font-medium rounded-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 dark:bg-indigo-500 dark:hover:bg-indigo-400 dark:focus:ring-indigo-400 dark:ring-offset-gray-800" type="submit" {
                                             "View Jewel Database"
                                         }
                                     }
 
-                                    form method = "get" action=(format! ("/journal/{}/file/{}/import_jewel", journal_id, file.id)) class="space-y-6" {
+                                    form method = "get" action=(format! ("/journal/{org_id}/{journal_id}/file/{}/import_jewel", file.file_id)) class="space-y-6" {
                                         button class="px-6 py-2 bg-indigo-600 text-white font-medium rounded-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 dark:bg-indigo-500 dark:hover:bg-indigo-400 dark:focus:ring-indigo-400 dark:ring-offset-gray-800" type="submit" {
                                             "Import Jewel Database"
                                         }
@@ -134,15 +136,15 @@ pub async fn file_list_page(
 
     let journal_name = state
         .journal_service
-        .get_journal(journal_id, user_authority)
+        .get_journal(org_id, journal_id, user_authority)
         .await
         .map(|(j, _, _)| j.name.to_string())
         .unwrap_or_else(|e| format!("failed to fetch the journal name: {e}"));
 
-    Ok(layout(
+    Ok(organization_layout(
         Some(&journal_name),
-        true,
-        Some(&id),
+        Some(org_id),
+        Some(journal_id),
         wrapped_content,
     ))
 }
@@ -150,16 +152,17 @@ pub async fn file_list_page(
 pub async fn download_file(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path((journal_id, file_id)): Path<(String, String)>,
+    Path((org_id, journal_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Response, JournalError> {
     let user = get_user(session)?;
     let user_authority = Authority::Direct(Actor::User(user.id));
+    let org_id = OrganizationId::from_str(&org_id)?;
     let journal_id = JournalId::from_str(&journal_id)?;
     let file_id = FileId::from_str(&file_id)?;
 
     let file = state
         .journal_service
-        .get_file(file_id, journal_id, user_authority)
+        .get_file(org_id, journal_id, file_id, user_authority)
         .await?;
 
     let file_key = file.key();

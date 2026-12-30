@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO organization.pending_direct_id_organization_invitations (organization_id, invite_id, invitee_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4db271b7fc02db9645d4b34f0d57c887ec7cc873ba16aeccb87ec1d8e146a561"
+}

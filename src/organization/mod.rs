@@ -318,16 +318,18 @@ impl OrganizationService {
     ) -> Result<Organization, OrganizationError> {
         sqlx::query_as!(
             Organization,
-            r#"SELECT organization_id as "organization_id: OrganizationId", name as "name: Name" FROM organizations WHERE organization_id = $1"#,
+            r#"SELECT organization_id as "organization_id: OrganizationId", name as "name: Name" FROM organization.organizations WHERE organization_id = $1"#,
             organization_id as OrganizationId,
         ).fetch_optional(&self.projection_pool)
             .await?
             .ok_or(OrganizationError::OrganizationNotFound(organization_id))
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub async fn create_organization(
         &self,
         organization_id: OrganizationId,
+        admin_invite_id: InviteId,
         admin_email: Email,
         name: Name,
         authority: Authority,
@@ -345,13 +347,12 @@ impl OrganizationService {
             }
             Actor::Anonymous => return Err(OrganizationError::AuthorityError(())),
         };
-        let invite_id = InviteId::new();
         let event_id = self
             .decision_maker
             .make(CreateOrganization {
                 organization_id,
                 admin_email: admin_email.clone(),
-                invite_id,
+                invite_id: admin_invite_id,
                 name: name.clone(),
                 authority,
                 timestamp,
@@ -361,7 +362,7 @@ impl OrganizationService {
         self.send_invitation(
             hmac_key,
             organization_id,
-            invite_id,
+            admin_invite_id,
             &admin_email,
             name.as_ref(),
             &invitor,
@@ -543,7 +544,7 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 ..
             } => {
                 sqlx::query!(
-                    r#"INSERT INTO organizations (organization_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+                    r#"INSERT INTO organization.organizations (organization_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
                     organization_id as OrganizationId,
                     name as Name,
                 ).execute(&conn).await?;
@@ -552,7 +553,7 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 organization_id, ..
             } => {
                 sqlx::query!(
-                    r#"DELETE FROM organizations WHERE organization_id = $1"#,
+                    r#"DELETE FROM organization.organizations WHERE organization_id = $1"#,
                     organization_id as OrganizationId,
                 )
                 .execute(&conn)
@@ -565,7 +566,7 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 ..
             } => {
                 sqlx::query!(
-                    r#"INSERT INTO pending_direct_id_organization_invitations (organization_id, invite_id, invitee_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"#,
+                    r#"INSERT INTO organization.pending_direct_id_organization_invitations (organization_id, invite_id, invitee_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"#,
                     organization_id as OrganizationId,
                     invite_id as InviteId,
                     invitee_id as UserId,
@@ -578,7 +579,7 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 ..
             } => {
                 sqlx::query!(
-                    r#"INSERT INTO pending_direct_email_organization_invitations (organization_id, invite_id, invitee_email) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"#,
+                    r#"INSERT INTO organization.pending_direct_email_organization_invitations (organization_id, invite_id, invitee_email) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"#,
                     organization_id as OrganizationId,
                     invite_id as InviteId,
                     invitee_email as Email,
@@ -589,12 +590,12 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 invite_id,
                 ..
             } => {
-                sqlx::query!(r#"DELETE FROM pending_direct_id_organization_invitations WHERE organization_id = $1 AND invite_id = $2"#,
+                sqlx::query!(r#"DELETE FROM organization.pending_direct_id_organization_invitations WHERE organization_id = $1 AND invite_id = $2"#,
                     organization_id as OrganizationId,
                     invite_id as InviteId
                 ).execute(&conn).await?;
 
-                sqlx::query!(r#"DELETE FROM pending_direct_email_organization_invitations WHERE organization_id = $1 AND invite_id = $2"#,
+                sqlx::query!(r#"DELETE FROM organization.pending_direct_email_organization_invitations WHERE organization_id = $1 AND invite_id = $2"#,
                     organization_id as OrganizationId,
                     invite_id as InviteId
                 ).execute(&conn).await?;
@@ -625,7 +626,7 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                     .map(|role| role.as_str().to_owned())
                     .collect();
                 sqlx::query!(
-                    "UPDATE organization_members SET roles = $3 WHERE organization_id = $1 AND member_id = $2",
+                    "UPDATE organization.organization_members SET roles = $3 WHERE organization_id = $1 AND member_id = $2",
                     organization_id as OrganizationId,
                     member_id as UserId,
                     &roles,
@@ -638,7 +639,7 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 ..
             } => {
                 sqlx::query!(
-                    "UPDATE organization_members SET roles = array_append(roles, $3) WHERE organization_id = $1 AND member_id = $2 AND NOT ($3 = ANY(roles))",
+                    "UPDATE organization.organization_members SET roles = array_append(roles, $3) WHERE organization_id = $1 AND member_id = $2 AND NOT ($3 = ANY(roles))",
                     organization_id as OrganizationId,
                     member_id as UserId,
                     role.as_str(),
@@ -651,7 +652,7 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 ..
             } => {
                 sqlx::query!(
-                    "UPDATE organization_members SET roles = array_remove(roles, $3) WHERE organization_id = $1 AND member_id = $2",
+                    "UPDATE organization.organization_members SET roles = array_remove(roles, $3) WHERE organization_id = $1 AND member_id = $2",
                     organization_id as OrganizationId,
                     member_id as UserId,
                     role.as_str(),
@@ -662,15 +663,15 @@ impl EventListener<PgEventId, OrganizationEvent> for OrganizationService {
                 invite_id,
                 ..
             } => {
-                sqlx::query!("DELETE FROM pending_direct_id_organization_invitations WHERE organization_id = $1 AND invite_id = $2", organization_id as OrganizationId, invite_id as InviteId).execute(&conn).await?;
-                sqlx::query!("DELETE FROM pending_direct_email_organization_invitations WHERE organization_id = $1 AND invite_id = $2", organization_id as OrganizationId, invite_id as InviteId).execute(&conn).await?;
+                sqlx::query!("DELETE FROM organization.pending_direct_id_organization_invitations WHERE organization_id = $1 AND invite_id = $2", organization_id as OrganizationId, invite_id as InviteId).execute(&conn).await?;
+                sqlx::query!("DELETE FROM organization.pending_direct_email_organization_invitations WHERE organization_id = $1 AND invite_id = $2", organization_id as OrganizationId, invite_id as InviteId).execute(&conn).await?;
             }
             OrganizationEvent::MemberRemoved {
                 organization_id,
                 member_id,
                 ..
             } => {
-                sqlx::query!(r#"DELETE FROM organization_members WHERE organization_id = $1 AND member_id = $2"#,
+                sqlx::query!(r#"DELETE FROM organization.organization_members WHERE organization_id = $1 AND member_id = $2"#,
                 organization_id as OrganizationId,
                 member_id as UserId
                 ).execute(&conn).await?;
@@ -700,7 +701,7 @@ async fn insert_member(
         .map(|role| role.as_str().to_owned())
         .collect();
     sqlx::query!(
-        "INSERT INTO organization_members (organization_id, member_id, roles) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        "INSERT INTO organization.organization_members (organization_id, member_id, roles) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
         organization_id as OrganizationId,
         member_id as UserId,
         &roles,

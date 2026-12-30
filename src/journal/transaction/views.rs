@@ -1,11 +1,13 @@
 use crate::authn::get_user;
 use crate::authority::{Actor, Authority};
 use crate::dollars::Dollars;
+use crate::id::Ident;
 use crate::journal::error::JournalError;
 use crate::journal::transaction::FinancialPeriod;
-use crate::journal::transaction::entry::{EntryKind, EntrySide};
+use crate::journal::transaction::entry::{EntryKind, EntrySide, TransactionEntry};
 use crate::journal::ui::{self, ListQuery};
 use crate::journal::{JournalId, layout};
+use crate::organization::OrganizationId;
 use crate::time::{DefaultTimeProvider, TimeProvider};
 use crate::{BackendType, StateType};
 use axum::extract::{Path, Query, State};
@@ -16,43 +18,77 @@ use std::str::FromStr;
 
 const LABEL: &str = "mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-200";
 
+struct PostingRow<'a> {
+    name: &'a str,
+    kind: &'static str,
+    debit: Option<i128>,
+    credit: Option<i128>,
+}
+
+fn group_postings<'a>(
+    postings: impl Iterator<Item = (Ident, &'a str, &'static str, EntrySide, u64)>,
+) -> Vec<PostingRow<'a>> {
+    let mut rows = Vec::new();
+    let mut positions = HashMap::new();
+    for (id, name, kind, side, amount) in postings {
+        let position = *positions.entry((kind, id)).or_insert_with(|| {
+            let position = rows.len();
+            rows.push(PostingRow {
+                name,
+                kind,
+                debit: None,
+                credit: None,
+            });
+            position
+        });
+        let row = &mut rows[position];
+        let total = match side {
+            EntrySide::Debit => &mut row.debit,
+            EntrySide::Credit => &mut row.credit,
+        };
+        *total.get_or_insert(0) += i128::from(amount);
+    }
+    rows
+}
+
 pub async fn transaction_list_page(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path(id): Path<String>,
+    Path((org_id, journal_id)): Path<(String, String)>,
     Query(query): Query<ListQuery>,
 ) -> Result<Markup, JournalError> {
     let user = get_user(session)?;
     let authority = Authority::Direct(Actor::User(user.id));
-    let journal_id = JournalId::from_str(&id)?;
+    let org_id = OrganizationId::from_str(&org_id)?;
+    let journal_id = JournalId::from_str(&journal_id)?;
     let mut transactions = state
         .journal_service
-        .list_journal_transactions(journal_id, authority)
+        .list_journal_transactions(org_id, journal_id, authority)
         .await?;
     let accounts: HashMap<_, _> = state
         .journal_service
-        .list_journal_accounts(journal_id, authority)
+        .list_accounts(org_id, authority)
         .await?
         .into_iter()
-        .map(|(item, _, _)| (item.id, item.name.to_string()))
+        .map(|(item, _, _)| (item.account_id, item.name.to_string()))
         .collect();
     let activities: HashMap<_, _> = state
         .journal_service
-        .list_journal_activities(journal_id, authority)
+        .list_activities(org_id, authority)
         .await?
         .into_iter()
-        .map(|(item, _, _)| (item.id, item.name.to_string()))
+        .map(|(item, _, _)| (item.activity_id, item.name.to_string()))
         .collect();
     let funds: HashMap<_, _> = state
         .journal_service
-        .list_journal_funds(journal_id, authority)
+        .list_funds(org_id, authority)
         .await?
         .into_iter()
-        .map(|(item, _, _)| (item.id, item.name.to_string()))
+        .map(|(item, _, _)| (item.fund_id, item.name.to_string()))
         .collect();
     let parties: HashMap<_, _> = state
         .journal_service
-        .list_journal_parties(journal_id, authority)
+        .list_parties(org_id, authority)
         .await?
         .into_iter()
         .map(|(id, name)| (id, name.to_string()))
@@ -60,68 +96,91 @@ pub async fn transaction_list_page(
 
     let (journal, _, _) = state
         .journal_service
-        .get_journal(journal_id, authority)
+        .get_journal(org_id, journal_id, authority)
         .await?;
-    let path = format!("/journal/{journal_id}/transaction");
-    let description = |kind: EntryKind| -> (String, String) {
-        match kind {
-            EntryKind::Account { account_id } => (
-                accounts
-                    .get(&account_id)
-                    .cloned()
-                    .unwrap_or_else(|| "Unknown account".into()),
-                "Account".into(),
-            ),
+    let path = format!("/journal/{org_id}/{journal_id}/transaction");
+    let entry_rows = |entry: &TransactionEntry| {
+        let side = entry.entry_side;
+        let amount = entry.amount;
+        let rows = match entry.entry_kind {
+            EntryKind::Account { account_id } => [
+                Some((
+                    *account_id,
+                    accounts
+                        .get(&account_id)
+                        .map_or("Unknown account", String::as_str),
+                    "Account",
+                    side,
+                )),
+                None,
+            ],
             EntryKind::Activity {
                 activity_id,
                 fund_id,
                 ..
-            } => (
-                funds
-                    .get(&fund_id)
-                    .cloned()
-                    .unwrap_or_else(|| "Unknown activity".into()),
-                format!(
-                    "Activity: {}",
+            } => [
+                Some((
+                    *activity_id,
                     activities
                         .get(&activity_id)
-                        .map(String::as_str)
-                        .unwrap_or("Unknown fund")
-                ),
-            ),
-            EntryKind::Party { party_id } => (
-                parties
-                    .get(&party_id)
-                    .cloned()
-                    .unwrap_or_else(|| "Unknown party".to_string()),
-                "Party".into(),
-            ),
-        }
+                        .map_or("Unknown activity", String::as_str),
+                    "Activity",
+                    side.opposite(),
+                )),
+                Some((
+                    *fund_id,
+                    funds.get(&fund_id).map_or("Unknown fund", String::as_str),
+                    "Fund",
+                    side,
+                )),
+            ],
+            EntryKind::Party { party_id } => [
+                Some((
+                    *party_id,
+                    parties
+                        .get(&party_id)
+                        .map_or("Unknown party", String::as_str),
+                    "Party",
+                    side,
+                )),
+                None,
+            ],
+        };
+        rows.into_iter()
+            .flatten()
+            .map(move |(id, name, kind, side)| (id, name, kind, side, amount))
     };
     let all = transactions.len();
     let needle = query.q.trim().to_lowercase();
     transactions.retain(|(transaction, _, date)| {
         needle.is_empty()
-            || transaction.id.to_string().to_lowercase().contains(&needle)
+            || transaction
+                .transaction_id
+                .to_string()
+                .to_lowercase()
+                .contains(&needle)
             || date.format("%Y-%m-%d").to_string().contains(&needle)
             || transaction
                 .memo
                 .as_ref()
                 .is_some_and(|memo| memo.as_ref().to_lowercase().contains(&needle))
-            || transaction.entries.iter().any(|entry| {
-                let (name, detail) = description(entry.entry_kind);
-                name.to_lowercase().contains(&needle) || detail.to_lowercase().contains(&needle)
-            })
+            || transaction
+                .entries
+                .iter()
+                .flat_map(entry_rows)
+                .any(|(_, name, kind, _, _)| {
+                    name.to_lowercase().contains(&needle) || kind.to_lowercase().contains(&needle)
+                })
     });
     ui::sort_history(&mut transactions, &query, |transaction| {
-        transaction.id.to_string()
+        transaction.transaction_id.to_string()
     });
     let total = transactions.len();
     let page = &transactions[query.range(total)];
     let authors = ui::authors(&state, page.iter().map(|(_, authority, _)| *authority)).await?;
     let content = html! {
         div class="mx-auto flex w-full max-w-6xl flex-col gap-6" {
-            (ui::header(journal_id, "transaction", "Transactions", "Review account movements and fund activity. Expand a transaction to see its debits and credits.", Some("New transaction")))
+            (ui::header(org_id, Some(journal_id), "transaction", "Transactions", "Review account movements and fund activity. Expand a transaction to see its debits and credits.", Some("New transaction")))
             (ui::controls(&path, &query, false, "Memo, account, activity, fund, or YYYY-MM-DD…"))
             div id="list-results" data-list-results role="region" aria-label="Search results" tabindex="-1" class="flex flex-col gap-6" {
                 (ui::pagination(&path, &query, total, all, false))
@@ -130,8 +189,9 @@ pub async fn transaction_list_page(
                 }
                 div class="space-y-3" {
                     @for (transaction, authority, timestamp) in page {
-                        @let debits: i128 = transaction.entries.0.iter().filter(|entry| entry.entry_side == EntrySide::Debit).map(|entry| i128::from(entry.amount)).sum();
-                        @let credits: i128 = transaction.entries.0.iter().filter(|entry| entry.entry_side == EntrySide::Credit).map(|entry| i128::from(entry.amount)).sum();
+                        @let rows = group_postings(transaction.entries.iter().flat_map(entry_rows));
+                        @let debits: i128 = rows.iter().filter_map(|row| row.debit).sum();
+                        @let credits: i128 = rows.iter().filter_map(|row| row.credit).sum();
                         details class="group overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xs open:border-indigo-300 dark:border-gray-700 dark:bg-gray-800 dark:open:border-indigo-600" {
                             summary class="flex cursor-pointer list-none flex-wrap items-center gap-4 p-4 select-none hover:bg-gray-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-500 sm:p-5 dark:hover:bg-gray-700/40 [&::-webkit-details-marker]:hidden" {
                                 span aria-hidden="true" class="text-gray-400 transition-transform group-open:rotate-90" { "▸" }
@@ -139,7 +199,7 @@ pub async fn transaction_list_page(
                                     h2 class="break-words text-base font-semibold text-gray-900 dark:text-white" {
                                         (transaction.memo.as_ref().map(|memo| memo.as_ref()).filter(|memo| !memo.trim().is_empty()).unwrap_or("Transaction"))
                                     }
-                                    p class="mt-1 text-sm text-gray-500 dark:text-gray-400" { (ui::date(*timestamp)) " · " (transaction.entries.len()) " entries" }
+                                    p class="mt-1 text-sm text-gray-500 dark:text-gray-400" { (ui::date(*timestamp)) " · " (rows.len()) " entries" }
                                 }
                                 div class="ml-auto text-right" {
                                     p class="text-lg font-semibold tabular-nums text-gray-900 dark:text-white" { (Dollars(debits)) }
@@ -153,24 +213,23 @@ pub async fn transaction_list_page(
                                         caption class="sr-only" { "Transaction entries" }
                                         thead class="bg-gray-50 dark:bg-gray-900/40" {
                                             tr {
-                                                th scope="col" class=(ui::TH) { "Account / fund / party" }
+                                                th scope="col" class=(ui::TH) { "Account / activity / fund / party" }
                                                 th scope="col" class="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400" { "Debit" }
                                                 th scope="col" class="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400" { "Credit" }
                                             }
                                         }
                                         tbody class="divide-y divide-gray-100 dark:divide-gray-700" {
-                                            @for entry in &transaction.entries.0 {
-                                                @let (name, detail) = description(entry.entry_kind);
+                                            @for row in rows {
                                                 tr {
                                                     th scope="row" class="min-w-48 px-4 py-3 text-left text-sm font-medium text-gray-900 dark:text-white" {
-                                                        (name)
-                                                        p class="mt-1 text-xs font-normal text-gray-500 dark:text-gray-400" { (detail) }
+                                                        (row.name)
+                                                        p class="mt-1 text-xs font-normal text-gray-500 dark:text-gray-400" { (row.kind) }
                                                     }
                                                     td class="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-gray-900 dark:text-gray-100" {
-                                                        @if entry.entry_side == EntrySide::Debit { (Dollars(entry.amount)) } @else { span class="text-gray-400" { "—" } }
+                                                        @if let Some(amount) = row.debit { (Dollars(amount)) } @else { span class="text-gray-400" { "—" } }
                                                     }
                                                     td class="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-gray-900 dark:text-gray-100" {
-                                                        @if entry.entry_side == EntrySide::Credit { (Dollars(entry.amount)) } @else { span class="text-gray-400" { "—" } }
+                                                        @if let Some(amount) = row.credit { (Dollars(amount)) } @else { span class="text-gray-400" { "—" } }
                                                     }
                                                 }
                                             }
@@ -186,7 +245,7 @@ pub async fn transaction_list_page(
                                 }
                                 footer class="flex flex-wrap justify-between gap-2 border-t border-gray-100 px-4 py-3 text-xs text-gray-500 dark:border-gray-700 dark:text-gray-400" {
                                     p { "Recorded by " (ui::author(*authority, &authors)) }
-                                    p class="break-all font-mono" { "ID: " (transaction.id) }
+                                    p class="break-all font-mono" { "ID: " (transaction.transaction_id) }
                                 }
                             }
                         }
@@ -324,22 +383,48 @@ pub async fn transaction_list_page(
                         "To record a transaction, add an account or set up an activity and fund."
                     }
                     div class="mt-3 flex flex-wrap gap-2" {
-                        a href=(format!("/journal/{journal_id}/account#create")) class=(ui::SECONDARY) { "Add an account" }
+                        a href=(format!("/journal/{org_id}/account#create")) class=(ui::SECONDARY) { "Add an account" }
                         @if activities.is_empty() {
-                            a href=(format!("/journal/{journal_id}/activity#create")) class=(ui::SECONDARY) { "Add an activity" }
+                            a href=(format!("/journal/{org_id}/activity#create")) class=(ui::SECONDARY) { "Add an activity" }
                         }
                         @if funds.is_empty() {
-                            a href=(format!("/journal/{journal_id}/fund#create")) class=(ui::SECONDARY) { "Add a fund" }
+                            a href=(format!("/journal/{org_id}/fund#create")) class=(ui::SECONDARY) { "Add a fund" }
                         }
                     }
                 }
             }
         }
     };
-    Ok(layout::layout(
+    Ok(layout::organization_layout(
         Some(journal.name.as_ref()),
-        true,
-        Some(&id),
+        Some(org_id),
+        Some(journal_id),
         content,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_postings_by_entity_and_keeps_both_sides() {
+        let donation = Ident::new16();
+        let other_activity = Ident::new16();
+        let rows = group_postings(
+            [
+                (donation, "Donation", "Activity", EntrySide::Debit, 75),
+                (donation, "Donation", "Activity", EntrySide::Debit, 25),
+                (donation, "Donation", "Activity", EntrySide::Credit, 10),
+                (donation, "Outreach", "Fund", EntrySide::Credit, 100),
+                (other_activity, "Donation", "Activity", EntrySide::Debit, 30),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!((rows[0].debit, rows[0].credit), (Some(100), Some(10)));
+        assert_eq!(rows[1].kind, "Fund");
+        assert_eq!(rows[1].credit, Some(100));
+        assert_eq!(rows[2].debit, Some(30));
+    }
 }

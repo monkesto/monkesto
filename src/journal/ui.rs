@@ -5,6 +5,7 @@ use crate::authority::{Actor, Authority};
 use crate::dollars::Dollars;
 use crate::journal::JournalId;
 use crate::journal::error::JournalResult;
+use crate::organization::OrganizationId;
 use crate::time::Timestamp;
 use maud::{Markup, PreEscaped, html};
 use serde::Deserialize;
@@ -87,7 +88,8 @@ pub fn sort_history<T>(
 }
 
 pub fn header(
-    journal_id: JournalId,
+    org_id: OrganizationId,
+    journal_id: Option<JournalId>,
     section: &str,
     title: &str,
     description: &str,
@@ -95,10 +97,14 @@ pub fn header(
 ) -> Markup {
     html! {
         nav aria-label="Journal sections" class="flex flex-wrap gap-1 border-b border-gray-200 pb-4 dark:border-gray-700" {
-            @for (label, path) in [("Overview", ""), ("Activities", "activity"), ("Funds", "fund"), ("Accounts", "account"), ("Transactions", "transaction")] {
-                a href=(if path.is_empty() { format!("/journal/{journal_id}") } else { format!("/journal/{journal_id}/{path}") })
+            @for (label, path) in [("Journals", ""), ("Activities", "activity"), ("Funds", "fund"), ("Accounts", "account")] {
+                a href=(if path.is_empty() { format!("/journal/{org_id}") } else { format!("/journal/{org_id}/{path}") })
                     aria-current=[(path == section).then_some("page")]
                     class=(if path == section { "rounded-lg bg-indigo-50 px-3 py-2 text-sm font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300" } else { "rounded-lg px-3 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-900 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white" }) { (label) }
+            }
+            @if let Some(journal_id) = journal_id {
+                a href=(format!("/journal/{org_id}/{journal_id}/transaction")) aria-current="page"
+                    class="rounded-lg bg-indigo-50 px-3 py-2 text-sm font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300" { "Transactions" }
             }
         }
         header class="flex flex-wrap items-start justify-between gap-4" {
@@ -216,13 +222,13 @@ fn directory_row(entry: &DirectoryEntry) -> Markup {
 }
 
 pub fn directory(
-    journal_id: JournalId,
+    org_id: OrganizationId,
     query: &ListQuery,
     mut entries: Vec<DirectoryEntry>,
     config: Directory,
     create: Markup,
 ) -> Markup {
-    let path = format!("/journal/{journal_id}/{}", config.section);
+    let path = format!("/journal/{org_id}/{}", config.section);
     let all = entries.len();
     let needle = query.q.trim().to_lowercase();
     let sort = query.sort(true);
@@ -244,7 +250,7 @@ pub fn directory(
     let total = filtered.len();
     html! {
         div class="mx-auto flex w-full max-w-6xl flex-col gap-6" {
-            (header(journal_id, config.section, config.title, config.description, Some(config.button)))
+            (header(org_id, None, config.section, config.title, config.description, Some(config.button)))
             (controls(&path, query, true, &format!("Search {} by name…", config.title.to_lowercase())))
             div id="list-results" data-list-results role="region" aria-label="Search results" tabindex="-1" class="flex flex-col gap-6" {
                 (pagination(&path, query, total, all, true))

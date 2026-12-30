@@ -18,6 +18,7 @@ use crate::journal::transaction::{
     EntryKind, EntrySide, FinancialPeriod, TransactionEntry, TransactionId,
 };
 use crate::journal::{Date, JournalId, Permissions};
+use crate::organization::OrganizationId;
 use crate::time::Timestamp;
 use chrono::Datelike;
 
@@ -28,9 +29,10 @@ impl JournalService {
     #[expect(clippy::too_many_arguments)]
     pub async fn create_payment(
         &self,
+        org_id: OrganizationId,
+        journal_id: JournalId,
         payment_id: PaymentId,
         transaction_id: TransactionId,
-        journal_id: JournalId,
         account_id: AccountId,
         date: Date,
         payee: PartyId,
@@ -41,11 +43,19 @@ impl JournalService {
     ) -> JournalResult<EventId> {
         let mut tx = self.pool.begin().await?;
 
-        self.check_permissions_in_tx(&mut tx, journal_id, authority, Permissions::CREATE_PAYMENT)
+        self.validate_permissions(org_id, authority, Permissions::CREATE)
             .await?;
+        assert_stream_exists(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            journal_id,
+            StreamType::Journal,
+        )
+        .await?;
 
-        assert_stream_exists(&mut tx, journal_id, account_id, StreamType::Account).await?;
-        assert_stream_exists(&mut tx, journal_id, payee, StreamType::Party).await?;
+        assert_stream_exists(&mut tx, org_id, None, account_id, StreamType::Account).await?;
+        assert_stream_exists(&mut tx, org_id, None, payee, StreamType::Party).await?;
 
         let mut activities = Vec::new();
         let mut funds = Vec::new();
@@ -55,9 +65,9 @@ impl JournalService {
             funds.push(line.fund);
         }
 
-        assert_multiple_streams_exist(&mut tx, journal_id, &activities, StreamType::Activity)
+        assert_multiple_streams_exist(&mut tx, org_id, None, &activities, StreamType::Activity)
             .await?;
-        assert_multiple_streams_exist(&mut tx, journal_id, &funds, StreamType::Fund).await?;
+        assert_multiple_streams_exist(&mut tx, org_id, None, &funds, StreamType::Fund).await?;
 
         let mut transaction_entries = Vec::new();
         let mut entry_id = 0;
@@ -99,6 +109,7 @@ impl JournalService {
         append_creation_event_in_tx(
             &mut tx,
             JournalDomainEvent::PaymentCreated {
+                organization_id: org_id,
                 payment_id,
                 journal_id,
                 date,
@@ -109,7 +120,6 @@ impl JournalService {
                 transaction_id,
                 transaction_version: 0,
             },
-            None,
             authority,
             timestamp,
             None,
@@ -119,6 +129,7 @@ impl JournalService {
         let event_id = append_creation_event_in_tx(
             &mut tx,
             JournalDomainEvent::TransactionCreated {
+                organization_id: org_id,
                 transaction_id,
                 journal_id,
                 entries: TransactionEntries(transaction_entries),
@@ -128,7 +139,6 @@ impl JournalService {
                     date.format("%Y-%m-%d")
                 ))?),
             },
-            None,
             authority,
             timestamp,
             None,

@@ -1,9 +1,9 @@
 CREATE OR REPLACE FUNCTION signal_journal_events() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    INSERT INTO journal_projection_checkpoint (journal_id)
-    SELECT DISTINCT journal_id FROM appended_events
-    ON CONFLICT (journal_id) DO NOTHING;
+    INSERT INTO journal_projection_checkpoint (organization_id)
+    SELECT DISTINCT organization_id FROM appended_events
+    ON CONFLICT (organization_id) DO NOTHING;
 
     IF EXISTS (SELECT 1 FROM appended_events) THEN
         PERFORM pg_notify('journal_events', '');

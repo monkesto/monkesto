@@ -1,10 +1,10 @@
 use crate::authn::UserId;
+use crate::file::FileId;
 use crate::id::Ident;
 use crate::journal::account::{AccountId, AccountType};
 use crate::journal::activity::{ActivityId, ActivityKind};
 use crate::journal::cancellation::CancellationId;
 use crate::journal::deposit::{DepositId, Source, SourceId};
-use crate::journal::file::FileId;
 use crate::journal::fund::FundId;
 use crate::journal::instrument::{Instrument, InstrumentId};
 use crate::journal::line::Line;
@@ -15,8 +15,9 @@ use crate::journal::service::{EventAction, EventType, StreamType, Version};
 use crate::journal::transaction::entry::TransactionEntries;
 use crate::journal::transaction::memo::Memo;
 use crate::journal::transaction::{FinancialPeriod, TransactionId};
-use crate::journal::{Date, JournalId, Permissions};
+use crate::journal::{Date, JournalId};
 use crate::name::Name;
+use crate::organization::OrganizationId;
 use crate::proto::DecodeError;
 use crate::proto::DecodeError::EnumRequired;
 use crate::proto::journal::event::journal_event::ProtoJournalDomainEvent;
@@ -26,9 +27,9 @@ use crate::proto::journal::event::journal_event::proto_journal_domain_event::{
     ProtoDepositInstrumentsAdded, ProtoDepositInstrumentsModified, ProtoDepositInstrumentsRemoved,
     ProtoDepositSourcesAdded, ProtoDepositSourcesModified, ProtoDepositSourcesRemoved,
     ProtoDepositSubmitted, ProtoFileDeleted, ProtoFileUploaded, ProtoFundCreated,
-    ProtoJournalCreated, ProtoJournalDeleted, ProtoMemberAdded, ProtoMemberPermissionsUpdated,
-    ProtoMemberRemoved, ProtoPartyCreated, ProtoPartyRenamed, ProtoPaymentCreated,
-    ProtoReturnCreated, ProtoTransactionCreated, ProtoTransactionEntriesModified,
+    ProtoJournalCreated, ProtoJournalDeleted, ProtoPartyCreated, ProtoPartyRenamed,
+    ProtoPaymentCreated, ProtoReturnCreated, ProtoTransactionCreated,
+    ProtoTransactionEntriesModified,
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
@@ -39,138 +40,138 @@ use sqlx::{Database, Decode, Encode, Postgres, Type};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum JournalDomainEvent {
     JournalCreated {
+        organization_id: OrganizationId,
         journal_id: JournalId,
         owner: UserId,
         name: Name,
     },
     JournalDeleted {
+        organization_id: OrganizationId,
         journal_id: JournalId,
-    },
-    MemberAdded {
-        journal_id: JournalId,
-        user_id: UserId,
-        permissions: Permissions,
-    },
-    MemberPermissionsUpdated {
-        journal_id: JournalId,
-        user_id: UserId,
-        permissions: Permissions,
-    },
-    MemberRemoved {
-        journal_id: JournalId,
-        user_id: UserId,
     },
     AccountCreated {
+        organization_id: OrganizationId,
         account_id: AccountId,
-        journal_id: JournalId,
         name: Name,
         account_type: AccountType,
     },
     AccountRenamed {
+        organization_id: OrganizationId,
         account_id: AccountId,
-        journal_id: JournalId,
         name: Name,
     },
     AccountDeleted {
+        organization_id: OrganizationId,
         account_id: AccountId,
-        journal_id: JournalId,
     },
 
     FundCreated {
+        organization_id: OrganizationId,
         fund_id: FundId,
-        journal_id: JournalId,
         fund_name: Name,
     },
 
     ActivityCreated {
+        organization_id: OrganizationId,
         activity_id: ActivityId,
-        journal_id: JournalId,
         activity_name: Name,
         activity_kind: ActivityKind,
     },
 
     TransactionCreated {
-        transaction_id: TransactionId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        transaction_id: TransactionId,
         entries: TransactionEntries,
         period: FinancialPeriod,
         memo: Option<Memo>,
     },
 
     TransactionEntriesModified {
+        organization_id: OrganizationId,
         transaction_id: TransactionId,
         journal_id: JournalId,
         entries: TransactionEntries,
     },
 
     FileUploaded {
-        file_id: FileId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        file_id: FileId,
         hash: [u8; 16],
         file_name: String,
     },
 
     FileDeleted {
-        file_id: FileId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        file_id: FileId,
     },
 
     PartyCreated {
+        organization_id: OrganizationId,
         party_id: PartyId,
-        journal_id: JournalId,
         name: Name,
     },
 
     PartyRenamed {
+        organization_id: OrganizationId,
         party_id: PartyId,
-        journal_id: JournalId,
         name: Name,
     },
 
     DepositCreated {
-        deposit_id: DepositId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
     },
 
     DepositInstrumentsAdded {
-        deposit_id: DepositId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         instruments: Vec<Instrument>,
     },
 
     DepositSourcesAdded {
-        deposit_id: DepositId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         sources: Vec<Source>,
     },
 
     DepositInstrumentsModified {
-        deposit_id: DepositId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         instruments: Vec<Instrument>,
     },
 
     DepositSourcesModified {
-        deposit_id: DepositId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         sources: Vec<Source>,
     },
 
     DepositInstrumentsRemoved {
-        deposit_id: DepositId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         instruments: Vec<InstrumentId>,
     },
 
     DepositSourcesRemoved {
-        deposit_id: DepositId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         sources: Vec<SourceId>,
     },
 
     DepositSubmitted {
-        deposit_id: DepositId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         transaction_id: TransactionId,
         account_id: AccountId,
         date: Date,
@@ -178,8 +179,9 @@ pub enum JournalDomainEvent {
     },
 
     PaymentCreated {
-        payment_id: PaymentId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        payment_id: PaymentId,
         account_id: AccountId,
         payee: PartyId,
         instrument: Instrument,
@@ -190,6 +192,7 @@ pub enum JournalDomainEvent {
     },
 
     ReturnCreated {
+        organization_id: OrganizationId,
         return_id: ReturnId,
         journal_id: JournalId,
         deposit_id: DepositId,
@@ -200,8 +203,9 @@ pub enum JournalDomainEvent {
     },
 
     CancellationCreated {
-        cancellation_id: CancellationId,
+        organization_id: OrganizationId,
         journal_id: JournalId,
+        cancellation_id: CancellationId,
         date: Date,
         payment_id: PaymentId,
         lines: Vec<Line>,
@@ -213,11 +217,7 @@ impl JournalDomainEvent {
     pub fn stream_type(&self) -> StreamType {
         use JournalDomainEvent::*;
         match self {
-            JournalCreated { .. }
-            | JournalDeleted { .. }
-            | MemberAdded { .. }
-            | MemberPermissionsUpdated { .. }
-            | MemberRemoved { .. } => StreamType::Journal,
+            JournalCreated { .. } | JournalDeleted { .. } => StreamType::Journal,
 
             AccountCreated { .. } | AccountRenamed { .. } | AccountDeleted { .. } => {
                 StreamType::Account
@@ -256,9 +256,6 @@ impl JournalDomainEvent {
         match self {
             JournalCreated { .. } => ET::JournalCreated,
             JournalDeleted { .. } => ET::JournalDeleted,
-            MemberAdded { .. } => ET::MemberAdded,
-            MemberPermissionsUpdated { .. } => ET::MemberPermissionsUpdated,
-            MemberRemoved { .. } => ET::MemberRemoved,
             AccountCreated { .. } => ET::AccountCreated,
             AccountRenamed { .. } => ET::AccountRenamed,
             AccountDeleted { .. } => ET::AccountDeleted,
@@ -292,11 +289,6 @@ impl JournalDomainEvent {
             JournalCreated { .. } => Created,
             JournalDeleted { .. } => Deleted,
 
-            // member events modify the journal stream
-            MemberAdded { .. } => Modified,
-            MemberPermissionsUpdated { .. } => Modified,
-            MemberRemoved { .. } => Modified,
-
             AccountCreated { .. } => Created,
             AccountRenamed { .. } => Modified,
             AccountDeleted { .. } => Deleted,
@@ -326,26 +318,94 @@ impl JournalDomainEvent {
             PaymentCreated { .. } | ReturnCreated { .. } | CancellationCreated { .. } => Created,
         }
     }
+    pub fn organization_id(&self) -> OrganizationId {
+        use JournalDomainEvent::*;
 
-    pub fn journal_id(&self) -> JournalId {
+        match self {
+            JournalCreated {
+                organization_id, ..
+            }
+            | JournalDeleted {
+                organization_id, ..
+            }
+            | AccountCreated {
+                organization_id, ..
+            }
+            | AccountRenamed {
+                organization_id, ..
+            }
+            | AccountDeleted {
+                organization_id, ..
+            }
+            | FundCreated {
+                organization_id, ..
+            }
+            | ActivityCreated {
+                organization_id, ..
+            }
+            | TransactionCreated {
+                organization_id, ..
+            }
+            | TransactionEntriesModified {
+                organization_id, ..
+            }
+            | FileUploaded {
+                organization_id, ..
+            }
+            | FileDeleted {
+                organization_id, ..
+            }
+            | PartyCreated {
+                organization_id, ..
+            }
+            | PartyRenamed {
+                organization_id, ..
+            }
+            | DepositCreated {
+                organization_id, ..
+            }
+            | DepositInstrumentsAdded {
+                organization_id, ..
+            }
+            | DepositSourcesAdded {
+                organization_id, ..
+            }
+            | DepositInstrumentsModified {
+                organization_id, ..
+            }
+            | DepositSourcesModified {
+                organization_id, ..
+            }
+            | DepositInstrumentsRemoved {
+                organization_id, ..
+            }
+            | DepositSourcesRemoved {
+                organization_id, ..
+            }
+            | DepositSubmitted {
+                organization_id, ..
+            }
+            | PaymentCreated {
+                organization_id, ..
+            }
+            | ReturnCreated {
+                organization_id, ..
+            }
+            | CancellationCreated {
+                organization_id, ..
+            } => *organization_id,
+        }
+    }
+
+    pub fn journal_id(&self) -> Option<JournalId> {
         use JournalDomainEvent::*;
 
         match self {
             JournalCreated { journal_id, .. }
             | JournalDeleted { journal_id, .. }
-            | MemberAdded { journal_id, .. }
-            | MemberPermissionsUpdated { journal_id, .. }
-            | MemberRemoved { journal_id, .. }
-            | AccountCreated { journal_id, .. }
-            | AccountRenamed { journal_id, .. }
-            | AccountDeleted { journal_id, .. }
-            | FundCreated { journal_id, .. }
-            | ActivityCreated { journal_id, .. }
             | TransactionCreated { journal_id, .. }
             | FileUploaded { journal_id, .. }
             | FileDeleted { journal_id, .. }
-            | PartyCreated { journal_id, .. }
-            | PartyRenamed { journal_id, .. }
             | DepositCreated { journal_id, .. }
             | DepositInstrumentsAdded { journal_id, .. }
             | DepositSourcesAdded { journal_id, .. }
@@ -357,7 +417,15 @@ impl JournalDomainEvent {
             | PaymentCreated { journal_id, .. }
             | ReturnCreated { journal_id, .. }
             | CancellationCreated { journal_id, .. }
-            | TransactionEntriesModified { journal_id, .. } => *journal_id,
+            | TransactionEntriesModified { journal_id, .. } => Some(*journal_id),
+
+            PartyCreated { .. }
+            | PartyRenamed { .. }
+            | AccountCreated { .. }
+            | AccountRenamed { .. }
+            | AccountDeleted { .. }
+            | FundCreated { .. }
+            | ActivityCreated { .. } => None,
         }
     }
 
@@ -365,11 +433,7 @@ impl JournalDomainEvent {
         use JournalDomainEvent::*;
 
         match self {
-            JournalCreated { journal_id, .. }
-            | JournalDeleted { journal_id, .. }
-            | MemberAdded { journal_id, .. }
-            | MemberPermissionsUpdated { journal_id, .. }
-            | MemberRemoved { journal_id, .. } => **journal_id,
+            JournalCreated { journal_id, .. } | JournalDeleted { journal_id, .. } => **journal_id,
 
             AccountCreated { account_id, .. }
             | AccountRenamed { account_id, .. }
@@ -433,87 +497,68 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
     fn from(event: JournalDomainEvent) -> Self {
         let event = match event {
             JournalDomainEvent::JournalCreated {
+                organization_id,
                 journal_id,
                 owner,
                 name,
             } => JournalDomainEventType::JournalCreated(ProtoJournalCreated {
+                organization_id: organization_id.into(),
                 journal_id: journal_id.into(),
                 owner_id: owner.into(),
                 name: name.to_string(),
             }),
-            JournalDomainEvent::JournalDeleted { journal_id } => {
-                JournalDomainEventType::JournalDeleted(ProtoJournalDeleted {
-                    journal_id: journal_id.into(),
-                })
-            }
-            JournalDomainEvent::MemberAdded {
+            JournalDomainEvent::JournalDeleted {
+                organization_id,
                 journal_id,
-                user_id,
-                permissions,
-            } => JournalDomainEventType::MemberAdded(ProtoMemberAdded {
+            } => JournalDomainEventType::JournalDeleted(ProtoJournalDeleted {
+                organization_id: organization_id.into(),
                 journal_id: journal_id.into(),
-                user_id: user_id.into(),
-                permissions: permissions.bits(),
-            }),
-            JournalDomainEvent::MemberPermissionsUpdated {
-                journal_id,
-                user_id,
-                permissions,
-            } => JournalDomainEventType::MemberPermissionsUpdated(ProtoMemberPermissionsUpdated {
-                journal_id: journal_id.into(),
-                user_id: user_id.into(),
-                permissions: permissions.bits(),
-            }),
-            JournalDomainEvent::MemberRemoved {
-                journal_id,
-                user_id,
-            } => JournalDomainEventType::MemberRemoved(ProtoMemberRemoved {
-                journal_id: journal_id.into(),
-                user_id: user_id.into(),
             }),
             JournalDomainEvent::AccountCreated {
+                organization_id,
                 account_id,
-                journal_id,
                 name,
                 account_type,
             } => JournalDomainEventType::AccountCreated(ProtoAccountCreated {
+                organization_id: organization_id.into(),
                 account_id: account_id.into(),
-                journal_id: journal_id.into(),
                 name: name.to_string(),
                 account_type: account_type as i32,
             }),
             JournalDomainEvent::AccountRenamed {
+                organization_id,
                 account_id,
-                journal_id,
                 name: new_name,
             } => JournalDomainEventType::AccountRenamed(ProtoAccountRenamed {
+                organization_id: organization_id.into(),
                 account_id: account_id.into(),
-                journal_id: journal_id.into(),
                 new_name: new_name.to_string(),
             }),
             JournalDomainEvent::AccountDeleted {
+                organization_id,
                 account_id,
-                journal_id,
             } => JournalDomainEventType::AccountDeleted(ProtoAccountDeleted {
+                organization_id: organization_id.into(),
                 account_id: account_id.into(),
-                journal_id: journal_id.into(),
             }),
             JournalDomainEvent::FundCreated {
+                organization_id,
                 fund_id,
-                journal_id,
                 fund_name,
             } => JournalDomainEventType::FundCreated(ProtoFundCreated {
+                organization_id: organization_id.into(),
                 fund_id: fund_id.into(),
-                journal_id: journal_id.into(),
                 fund_name: fund_name.to_string(),
             }),
             JournalDomainEvent::TransactionCreated {
+                organization_id,
                 transaction_id,
                 journal_id,
                 period,
                 entries,
                 memo,
             } => JournalDomainEventType::TransactionCreated(ProtoTransactionCreated {
+                organization_id: organization_id.into(),
                 transaction_id: transaction_id.into(),
                 journal_id: journal_id.into(),
                 financial_period: period as i32,
@@ -521,104 +566,120 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 entries: entries.into(),
             }),
             JournalDomainEvent::FileUploaded {
+                organization_id,
                 file_id,
                 journal_id,
                 hash,
                 file_name,
             } => JournalDomainEventType::FileUploaded(ProtoFileUploaded {
+                organization_id: organization_id.into(),
                 file_id: file_id.into(),
                 journal_id: journal_id.into(),
                 hash: hash.into(),
                 file_name,
             }),
             JournalDomainEvent::ActivityCreated {
+                organization_id,
                 activity_id,
-                journal_id,
                 activity_name,
                 activity_kind,
             } => JournalDomainEventType::ActivityCreated(ProtoActivityCreated {
+                organization_id: organization_id.into(),
                 activity_id: activity_id.into(),
-                journal_id: journal_id.into(),
                 activity_name: activity_name.to_string(),
                 activity_kind: activity_kind as i32,
             }),
             JournalDomainEvent::FileDeleted {
+                organization_id,
                 file_id,
                 journal_id,
             } => JournalDomainEventType::FileDeleted(ProtoFileDeleted {
+                organization_id: organization_id.into(),
                 file_id: file_id.into(),
                 journal_id: journal_id.into(),
             }),
 
             JournalDomainEvent::PartyCreated {
+                organization_id,
                 party_id,
-                journal_id,
                 name,
             } => JournalDomainEventType::PartyCreated(ProtoPartyCreated {
+                organization_id: organization_id.into(),
                 party_id: party_id.into(),
-                journal_id: journal_id.into(),
                 name: name.to_string(),
             }),
             JournalDomainEvent::PartyRenamed {
+                organization_id,
                 party_id,
-                journal_id,
                 name,
             } => JournalDomainEventType::PartyRenamed(ProtoPartyRenamed {
+                organization_id: organization_id.into(),
                 party_id: party_id.into(),
-                journal_id: journal_id.into(),
                 name: name.to_string(),
             }),
             JournalDomainEvent::DepositCreated {
+                organization_id,
                 deposit_id,
                 journal_id,
             } => JournalDomainEventType::DepositCreated(ProtoDepositCreated {
+                organization_id: organization_id.into(),
                 deposit_id: deposit_id.into(),
                 journal_id: journal_id.into(),
             }),
             JournalDomainEvent::DepositInstrumentsAdded {
+                organization_id,
                 deposit_id,
                 journal_id,
                 instruments,
             } => JournalDomainEventType::DepositInstrumentsAdded(ProtoDepositInstrumentsAdded {
+                organization_id: organization_id.into(),
                 deposit_id: deposit_id.into(),
                 journal_id: journal_id.into(),
                 instruments: instruments.into_iter().map(Into::into).collect(),
             }),
             JournalDomainEvent::DepositSourcesAdded {
+                organization_id,
                 deposit_id,
                 journal_id,
                 sources,
             } => JournalDomainEventType::DepositSourcesAdded(ProtoDepositSourcesAdded {
+                organization_id: organization_id.into(),
                 deposit_id: deposit_id.into(),
                 journal_id: journal_id.into(),
                 sources: sources.into_iter().map(Into::into).collect(),
             }),
             JournalDomainEvent::DepositInstrumentsModified {
+                organization_id,
                 deposit_id,
                 journal_id,
                 instruments,
             } => JournalDomainEventType::DepositInstrumentsModified(
                 ProtoDepositInstrumentsModified {
+                    organization_id: organization_id.into(),
                     deposit_id: deposit_id.into(),
                     journal_id: journal_id.into(),
                     instruments: instruments.into_iter().map(Into::into).collect(),
                 },
             ),
             JournalDomainEvent::DepositSourcesModified {
+                organization_id,
                 deposit_id,
                 journal_id,
                 sources,
             } => JournalDomainEventType::DepositSourcesModified(ProtoDepositSourcesModified {
+                organization_id: organization_id.into(),
                 deposit_id: deposit_id.into(),
                 journal_id: journal_id.into(),
                 sources: sources.into_iter().map(Into::into).collect(),
             }),
             JournalDomainEvent::DepositInstrumentsRemoved {
+                organization_id,
                 deposit_id,
                 journal_id,
                 instruments,
             } => {
                 JournalDomainEventType::DepositInstrumentsRemoved(ProtoDepositInstrumentsRemoved {
+                    organization_id: organization_id.into(),
                     deposit_id: deposit_id.into(),
                     journal_id: journal_id.into(),
                     instruments,
@@ -626,16 +687,19 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
             }
 
             JournalDomainEvent::DepositSourcesRemoved {
+                organization_id,
                 deposit_id,
                 journal_id,
                 sources,
             } => JournalDomainEventType::DepositSourcesRemoved(ProtoDepositSourcesRemoved {
+                organization_id: organization_id.into(),
                 deposit_id: deposit_id.into(),
                 journal_id: journal_id.into(),
                 sources,
             }),
 
             JournalDomainEvent::DepositSubmitted {
+                organization_id: _,
                 deposit_id,
                 journal_id,
                 transaction_id,
@@ -651,6 +715,7 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 transaction_version,
             }),
             JournalDomainEvent::PaymentCreated {
+                organization_id,
                 payment_id,
                 journal_id,
                 account_id,
@@ -661,6 +726,7 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 transaction_id,
                 transaction_version,
             } => JournalDomainEventType::PaymentCreated(ProtoPaymentCreated {
+                organization_id: organization_id.into(),
                 payment_id: payment_id.into(),
                 journal_id: journal_id.into(),
                 account_id: account_id.into(),
@@ -672,6 +738,7 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 transaction_version,
             }),
             JournalDomainEvent::ReturnCreated {
+                organization_id,
                 return_id,
                 journal_id,
                 deposit_id,
@@ -680,6 +747,7 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 date,
                 transaction_id,
             } => JournalDomainEventType::ReturnCreated(ProtoReturnCreated {
+                organization_id: organization_id.into(),
                 return_id: return_id.into(),
                 journal_id: journal_id.into(),
                 deposit_id: deposit_id.into(),
@@ -689,6 +757,7 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 transaction_id: transaction_id.into(),
             }),
             JournalDomainEvent::CancellationCreated {
+                organization_id,
                 cancellation_id,
                 journal_id,
                 date,
@@ -696,6 +765,7 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 lines,
                 transaction_id,
             } => JournalDomainEventType::CancellationCreated(ProtoCancellationCreated {
+                organization_id: organization_id.into(),
                 cancellation_id: cancellation_id.into(),
                 journal_id: journal_id.into(),
                 date: date.to_epoch_days(),
@@ -704,11 +774,13 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
                 transaction_id: transaction_id.into(),
             }),
             JournalDomainEvent::TransactionEntriesModified {
+                organization_id,
                 transaction_id,
                 journal_id,
                 entries,
             } => JournalDomainEventType::TransactionEntriesModified(
                 ProtoTransactionEntriesModified {
+                    organization_id: organization_id.into(),
                     transaction_id: transaction_id.into(),
                     journal_id: journal_id.into(),
                     entries: entries.into(),
@@ -726,55 +798,60 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
     type Error = DecodeError;
 
     fn try_from(event: ProtoJournalDomainEvent) -> Result<Self, Self::Error> {
+        Self::from_proto(event, None)
+    }
+}
+
+impl JournalDomainEvent {
+    // DepositSubmitted stores its organization in the event row.
+    pub(crate) fn decode_payload(
+        bytes: &[u8],
+        organization_id: OrganizationId,
+    ) -> Result<Self, DecodeError> {
+        Self::from_proto(
+            ProtoJournalDomainEvent::decode(bytes)?,
+            Some(organization_id),
+        )
+    }
+
+    fn from_proto(
+        event: ProtoJournalDomainEvent,
+        row_organization_id: Option<OrganizationId>,
+    ) -> Result<Self, DecodeError> {
         let event = match event.journal_domain_event_type.ok_or(EnumRequired)? {
             JournalDomainEventType::JournalCreated(ev) => JournalDomainEvent::JournalCreated {
+                organization_id: ev.organization_id.try_into()?,
                 journal_id: ev.journal_id.try_into()?,
                 owner: ev.owner_id.try_into()?,
                 name: Name::try_new(ev.name)?,
             },
             JournalDomainEventType::JournalDeleted(ev) => JournalDomainEvent::JournalDeleted {
+                organization_id: ev.organization_id.try_into()?,
                 journal_id: ev.journal_id.try_into()?,
-            },
-            JournalDomainEventType::MemberAdded(ev) => JournalDomainEvent::MemberAdded {
-                journal_id: ev.journal_id.try_into()?,
-                user_id: ev.user_id.try_into()?,
-                permissions: Permissions::from_bits(ev.permissions)
-                    .ok_or(DecodeError::PermissionDecode(ev.permissions))?,
-            },
-            JournalDomainEventType::MemberPermissionsUpdated(ev) => {
-                JournalDomainEvent::MemberPermissionsUpdated {
-                    journal_id: ev.journal_id.try_into()?,
-                    user_id: ev.user_id.try_into()?,
-                    permissions: Permissions::from_bits(ev.permissions)
-                        .ok_or(DecodeError::PermissionDecode(ev.permissions))?,
-                }
-            }
-            JournalDomainEventType::MemberRemoved(ev) => JournalDomainEvent::MemberRemoved {
-                journal_id: ev.journal_id.try_into()?,
-                user_id: ev.user_id.try_into()?,
             },
             JournalDomainEventType::AccountCreated(ev) => JournalDomainEvent::AccountCreated {
+                organization_id: ev.organization_id.try_into()?,
                 account_id: ev.account_id.try_into()?,
-                journal_id: ev.journal_id.try_into()?,
                 name: Name::try_new(ev.name)?,
                 account_type: (ev.account_type as i8).try_into()?,
             },
             JournalDomainEventType::AccountRenamed(ev) => JournalDomainEvent::AccountRenamed {
+                organization_id: ev.organization_id.try_into()?,
                 account_id: ev.account_id.try_into()?,
-                journal_id: ev.journal_id.try_into()?,
                 name: Name::try_new(ev.new_name)?,
             },
             JournalDomainEventType::AccountDeleted(ev) => JournalDomainEvent::AccountDeleted {
+                organization_id: ev.organization_id.try_into()?,
                 account_id: ev.account_id.try_into()?,
-                journal_id: ev.journal_id.try_into()?,
             },
             JournalDomainEventType::FundCreated(ev) => JournalDomainEvent::FundCreated {
+                organization_id: ev.organization_id.try_into()?,
                 fund_id: ev.fund_id.try_into()?,
-                journal_id: ev.journal_id.try_into()?,
                 fund_name: Name::try_new(ev.fund_name)?,
             },
             JournalDomainEventType::TransactionCreated(ev) => {
                 JournalDomainEvent::TransactionCreated {
+                    organization_id: ev.organization_id.try_into()?,
                     transaction_id: ev.transaction_id.try_into()?,
                     journal_id: ev.journal_id.try_into()?,
                     period: (ev.financial_period as i8).try_into()?,
@@ -783,37 +860,41 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
                 }
             }
             JournalDomainEventType::FileUploaded(ev) => JournalDomainEvent::FileUploaded {
+                organization_id: ev.organization_id.try_into()?,
                 file_id: ev.file_id.try_into()?,
                 journal_id: ev.journal_id.try_into()?,
                 hash: ev.hash.try_into().map_err(|_| DecodeError::Deserialize)?,
                 file_name: ev.file_name,
             },
             JournalDomainEventType::ActivityCreated(ev) => JournalDomainEvent::ActivityCreated {
+                organization_id: ev.organization_id.try_into()?,
                 activity_id: ev.activity_id.try_into()?,
-                journal_id: ev.journal_id.try_into()?,
                 activity_name: Name::try_new(ev.activity_name)?,
                 activity_kind: ActivityKind::try_from(ev.activity_kind as i8)?,
             },
             JournalDomainEventType::FileDeleted(ev) => JournalDomainEvent::FileDeleted {
+                organization_id: ev.organization_id.try_into()?,
                 file_id: ev.file_id.try_into()?,
                 journal_id: ev.journal_id.try_into()?,
             },
             JournalDomainEventType::PartyCreated(ev) => JournalDomainEvent::PartyCreated {
+                organization_id: ev.organization_id.try_into()?,
                 party_id: ev.party_id.try_into()?,
-                journal_id: ev.journal_id.try_into()?,
                 name: Name::try_new(ev.name)?,
             },
             JournalDomainEventType::PartyRenamed(ev) => JournalDomainEvent::PartyRenamed {
+                organization_id: ev.organization_id.try_into()?,
                 party_id: ev.party_id.try_into()?,
-                journal_id: ev.journal_id.try_into()?,
                 name: Name::try_new(ev.name)?,
             },
             JournalDomainEventType::DepositCreated(ev) => JournalDomainEvent::DepositCreated {
+                organization_id: ev.organization_id.try_into()?,
                 deposit_id: ev.deposit_id.try_into()?,
                 journal_id: ev.journal_id.try_into()?,
             },
             JournalDomainEventType::DepositInstrumentsAdded(ev) => {
                 JournalDomainEvent::DepositInstrumentsAdded {
+                    organization_id: ev.organization_id.try_into()?,
                     deposit_id: ev.deposit_id.try_into()?,
                     journal_id: ev.journal_id.try_into()?,
                     instruments: ev
@@ -825,6 +906,7 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
             }
             JournalDomainEventType::DepositSourcesAdded(ev) => {
                 JournalDomainEvent::DepositSourcesAdded {
+                    organization_id: ev.organization_id.try_into()?,
                     deposit_id: ev.deposit_id.try_into()?,
                     journal_id: ev.journal_id.try_into()?,
                     sources: ev
@@ -836,6 +918,7 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
             }
             JournalDomainEventType::DepositInstrumentsModified(ev) => {
                 JournalDomainEvent::DepositInstrumentsModified {
+                    organization_id: ev.organization_id.try_into()?,
                     deposit_id: ev.deposit_id.try_into()?,
                     journal_id: ev.journal_id.try_into()?,
                     instruments: ev
@@ -847,6 +930,7 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
             }
             JournalDomainEventType::DepositSourcesModified(ev) => {
                 JournalDomainEvent::DepositSourcesModified {
+                    organization_id: ev.organization_id.try_into()?,
                     deposit_id: ev.deposit_id.try_into()?,
                     journal_id: ev.journal_id.try_into()?,
                     sources: ev
@@ -859,6 +943,7 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
 
             JournalDomainEventType::DepositInstrumentsRemoved(ev) => {
                 JournalDomainEvent::DepositInstrumentsRemoved {
+                    organization_id: ev.organization_id.try_into()?,
                     deposit_id: ev.deposit_id.try_into()?,
                     journal_id: ev.journal_id.try_into()?,
                     instruments: ev.instruments,
@@ -867,6 +952,7 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
 
             JournalDomainEventType::DepositSourcesRemoved(ev) => {
                 JournalDomainEvent::DepositSourcesRemoved {
+                    organization_id: ev.organization_id.try_into()?,
                     deposit_id: ev.deposit_id.try_into()?,
                     journal_id: ev.journal_id.try_into()?,
                     sources: ev.sources,
@@ -874,6 +960,8 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
             }
 
             JournalDomainEventType::DepositSubmitted(ev) => JournalDomainEvent::DepositSubmitted {
+                organization_id: row_organization_id
+                    .ok_or(DecodeError::MissingDepositOrganization)?,
                 deposit_id: ev.deposit_id.try_into()?,
                 journal_id: ev.journal_id.try_into()?,
                 transaction_id: ev.transaction_id.try_into()?,
@@ -882,6 +970,7 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
                 transaction_version: ev.transaction_version,
             },
             JournalDomainEventType::PaymentCreated(ev) => JournalDomainEvent::PaymentCreated {
+                organization_id: ev.organization_id.try_into()?,
                 payment_id: ev.payment_id.try_into()?,
                 journal_id: ev.journal_id.try_into()?,
                 account_id: ev.account_id.try_into()?,
@@ -897,6 +986,7 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
                 transaction_version: ev.transaction_version,
             },
             JournalDomainEventType::ReturnCreated(ev) => JournalDomainEvent::ReturnCreated {
+                organization_id: ev.organization_id.try_into()?,
                 return_id: ev.return_id.try_into()?,
                 journal_id: ev.journal_id.try_into()?,
                 deposit_id: ev.deposit_id.try_into()?,
@@ -911,6 +1001,7 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
             },
             JournalDomainEventType::CancellationCreated(ev) => {
                 JournalDomainEvent::CancellationCreated {
+                    organization_id: ev.organization_id.try_into()?,
                     cancellation_id: ev.cancellation_id.try_into()?,
                     journal_id: ev.journal_id.try_into()?,
                     date: Date::from_epoch_days(ev.date).ok_or(DecodeError::Deserialize)?,
@@ -925,6 +1016,7 @@ impl TryFrom<ProtoJournalDomainEvent> for JournalDomainEvent {
             }
             JournalDomainEventType::TransactionEntriesModified(ev) => {
                 JournalDomainEvent::TransactionEntriesModified {
+                    organization_id: ev.organization_id.try_into()?,
                     transaction_id: ev.transaction_id.try_into()?,
                     journal_id: ev.journal_id.try_into()?,
                     entries: ev.entries.try_into()?,

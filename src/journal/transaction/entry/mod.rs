@@ -26,6 +26,15 @@ pub enum EntrySide {
 #[error("{0}")]
 pub struct EntrySideFromIntError(pub i8);
 
+impl EntrySide {
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Debit => Self::Credit,
+            Self::Credit => Self::Debit,
+        }
+    }
+}
+
 impl TryFrom<i8> for EntrySide {
     type Error = EntrySideFromIntError;
 

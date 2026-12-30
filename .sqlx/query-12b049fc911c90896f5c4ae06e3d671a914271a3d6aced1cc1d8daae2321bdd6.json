@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT payload as \"payload: JournalDomainEvent\" from journal_events WHERE organization_id = $4 AND journal_id = $1 AND stream_id = $2 AND stream_type = $3 ORDER BY event_id DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "payload: JournalDomainEvent",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int2",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "12b049fc911c90896f5c4ae06e3d671a914271a3d6aced1cc1d8daae2321bdd6"
+}

@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT f.organization_id as \"organization_id: OrganizationId\", f.id as \"file_id: FileId\", f.journal_id as \"journal_id: JournalId\", f.hash as \"hash: [u8; 16]\", f.name\n            FROM files f\n            WHERE f.organization_id = $3 AND f.journal_id = $1 AND f.id = $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "organization_id: OrganizationId",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "file_id: FileId",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "journal_id: JournalId",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "hash: [u8; 16]",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 4,
+        "name": "name",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "70be34b64d2c08e326fef9754527c9c2369eafc3713441cf547dbb58a13c4a70"
+}

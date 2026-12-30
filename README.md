@@ -7,8 +7,8 @@ It is updated with every commit to the main branch. Any user/journal data may be
 
 ## Design notes
 
-- [Expense discovery](src/expense.md)
-- [File design](src/file.md)
+- [Expense discovery](design_docs/expense.md)
+- [File design](design_docs/file.md)
 
 # Or build from source:
 
@@ -58,7 +58,7 @@ build to succeed.
 ## Configure the environment:
 
 ### postgres
-Monkesto requires PostgreSQL at build and runtime. Run db_setup.sql against your database to allow to prepare the schema expected by the sqlx query macros.
+Monkesto requires PostgreSQL at runtime. The checked-in SQLx cache supports builds without a database connection. To refresh the cache, start the server once against a development database to initialize the real application schemas.
 
 ```dotenv
 DATABASE_URL=postgres://monkesto:monkesto@localhost:5432/monkesto
@@ -141,7 +141,13 @@ The server uses PostgreSQL 14 or later to install the SQL in `src/journal/projec
 
 This refactor changes the projection migration checksum. Recreate a disposable database that already ran the earlier version of `20261120000000_journal_projection_batches.sql` before starting the server. For future function updates, restart all instances on the new build before writers emit new event types. Each startup installs the definitions bundled in that build.
 
-Start the server once with `SQLX_OFFLINE=true` against a fresh development database before running `cargo sqlx prepare -- --tests`. This installs the projection functions that the checked queries reference.
+For a new development database, start the server once with `SQLX_OFFLINE=true` before refreshing the SQLx cache. This initializes the schemas and installs the projection functions used by checked queries. Then point `DATABASE_URL` at that same database and run:
+
+```sh
+cargo sqlx prepare -- --tests
+```
+
+The queries name their application schemas directly. The standard PostgreSQL search path works for preparation.
 
 ## pre-commit hooks
 `scripts/pre-commit.sh` contains several important steps that correspond with the github CI:

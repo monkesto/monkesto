@@ -3,12 +3,13 @@ use super::conversion::{ImportReport, PreparedEvent, PreparedImport};
 use crate::authority::Authority;
 use crate::journal::error::{JournalError, JournalResult};
 use crate::journal::event::JournalDomainEvent;
-use crate::journal::file::FileId;
+use crate::journal::file::{FileId, FileState};
 use crate::journal::service::stream_lock::{
     assert_stream_exists, batch_append_creation_submission_event_in_tx,
 };
 use crate::journal::service::{JournalService, StreamType};
 use crate::journal::{JournalId, Permissions};
+use crate::organization::OrganizationId;
 use axum_login::tracing::error;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -17,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, watch};
 
-pub type ImportJobs = Arc<Mutex<HashMap<JournalId, ImportJob>>>;
+pub type ImportJobs = Arc<Mutex<HashMap<(OrganizationId, JournalId), ImportJob>>>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,17 +61,8 @@ pub struct ImportReceipt {
     pub total_events: i64,
 }
 
-pub fn import_permissions() -> Permissions {
-    Permissions::READ
-        | Permissions::ADD_ACCOUNT
-        | Permissions::CREATE_ACTIVITY
-        | Permissions::CREATE_FUND
-        | Permissions::APPEND_TRANSACTION
-        | Permissions::CREATE_PARTY
-        | Permissions::CREATE_DEPOSIT
-        | Permissions::CREATE_PAYMENT
-        | Permissions::CREATE_RETURN
-        | Permissions::CREATE_CANCELLATION
+fn import_permissions() -> Permissions {
+    Permissions::READ | Permissions::CREATE
 }
 
 pub fn supervise(
@@ -99,57 +91,96 @@ pub fn supervise(
 impl JournalService {
     pub(super) async fn authorize_jewel_import(
         &self,
+        org_id: OrganizationId,
         journal_id: JournalId,
         file_id: FileId,
         authority: Authority,
-    ) -> JournalResult<()> {
-        if !self
-            .get_effective_permissions(journal_id, authority)
-            .await?
-            .contains(import_permissions())
-        {
-            Err(JournalError::Permissions(import_permissions()))?;
-        }
-
-        self.get_file(file_id, journal_id, authority).await?;
-        Ok(())
+    ) -> JournalResult<FileState> {
+        self.validate_permissions(org_id, authority, import_permissions())
+            .await?;
+        self.get_file(org_id, journal_id, file_id, authority).await
     }
 
-    pub async fn jewel_import_receipt(
+    pub(super) async fn jewel_import_receipt(
         &self,
-        journal_id: JournalId,
-        file_id: FileId,
+        file: &FileState,
     ) -> JournalResult<Option<ImportReceipt>> {
-        Ok(sqlx::query_as!(
-            ImportReceipt,
-            "SELECT first_event_id, last_event_id, total_events FROM jewel_imports WHERE journal_id = $1 AND file_id = $2",
-            journal_id as JournalId,
-            file_id as FileId,
-        ).fetch_optional(&self.pool).await?)
+        let receipt = sqlx::query!(
+            r#"SELECT file_id as "file_id: FileId", first_event_id, last_event_id, total_events FROM jewel_imports
+             WHERE organization_id = $1 AND (file_id = $2 OR file_hash = $3)
+             ORDER BY (file_id = $2) DESC LIMIT 1"#,
+            file.organization_id as OrganizationId,
+            file.file_id as FileId,
+            file.hash.as_slice(),
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(receipt) = receipt else {
+            return Ok(None);
+        };
+        if receipt.file_id != file.file_id {
+            return Err(JewelImportError::AlreadyImported.into());
+        }
+        Ok(Some(ImportReceipt {
+            first_event_id: receipt.first_event_id,
+            last_event_id: receipt.last_event_id,
+            total_events: receipt.total_events,
+        }))
     }
 
     pub async fn import_jewel_database(
         &self,
+        org_id: OrganizationId,
         journal_id: JournalId,
         file_id: FileId,
         events: Vec<PreparedEvent>,
         authority: Authority,
         status: &watch::Sender<ImportStatus>,
     ) -> JournalResult<ImportReceipt> {
+        self.validate_permissions(org_id, authority, import_permissions())
+            .await?;
+        if events.iter().any(|event| {
+            event.payload.organization_id() != org_id
+                || event
+                    .payload
+                    .journal_id()
+                    .is_some_and(|target| target != journal_id)
+        }) {
+            return Err(JewelImportError::InvalidData(
+                "The prepared import belongs to a different organization or journal.".into(),
+            )
+            .into());
+        }
+
         let mut transaction = self.pool.begin().await?;
-        self.check_permissions_in_tx(
+        assert_stream_exists(
             &mut transaction,
+            org_id,
+            Some(journal_id),
             journal_id,
-            authority,
-            import_permissions(),
+            StreamType::Journal,
         )
         .await?;
-        assert_stream_exists(&mut transaction, journal_id, file_id, StreamType::File).await?;
+        assert_stream_exists(
+            &mut transaction,
+            org_id,
+            Some(journal_id),
+            file_id,
+            StreamType::File,
+        )
+        .await?;
+
         let inserted = sqlx::query_scalar!(
-            "INSERT INTO jewel_imports (journal_id, file_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING file_id",
+            "INSERT INTO jewel_imports (organization_id, file_id, file_hash)
+             SELECT organization_id, id, hash FROM files
+             WHERE organization_id = $1 AND journal_id = $2 AND id = $3
+             ON CONFLICT DO NOTHING RETURNING file_id",
+            org_id as OrganizationId,
             journal_id as JournalId,
             file_id as FileId,
-        ).fetch_optional(&mut *transaction).await?;
+        )
+        .fetch_optional(&mut *transaction)
+        .await?;
         if inserted.is_none() {
             return Err(JewelImportError::AlreadyImported.into());
         }
@@ -189,7 +220,6 @@ impl JournalService {
                 event_chunk.into_iter().map(|prepared_event| {
                     (
                         prepared_event.payload,
-                        None,
                         authority,
                         prepared_event.timestamp,
                         None,
@@ -206,8 +236,8 @@ impl JournalService {
         }
 
         sqlx::query!(
-            "UPDATE jewel_imports SET first_event_id = $3, last_event_id = $4, total_events = $5 WHERE journal_id = $1 AND file_id = $2",
-            journal_id as JournalId,
+            "UPDATE jewel_imports SET first_event_id = $3, last_event_id = $4, total_events = $5 WHERE organization_id = $1 AND file_id = $2",
+            org_id as OrganizationId,
             file_id as FileId,
             first_event_id,
             last_event_id,
@@ -223,7 +253,7 @@ impl JournalService {
 
     pub async fn track_jewel_projection(
         &self,
-        journal_id: JournalId,
+        org_id: OrganizationId,
         receipt: ImportReceipt,
         status: watch::Sender<ImportStatus>,
     ) -> JournalResult<()> {
@@ -233,8 +263,8 @@ impl JournalService {
         });
         loop {
             let checkpoint = sqlx::query_scalar!(
-                "SELECT last_processed_event_id FROM journal_projection_checkpoint WHERE journal_id = $1",
-                journal_id as JournalId,
+                "SELECT last_processed_event_id FROM journal_projection_checkpoint WHERE organization_id = $1",
+                org_id as OrganizationId,
             )
             .fetch_optional(&self.pool)
             .await?
@@ -250,10 +280,12 @@ impl JournalService {
                 });
                 return Ok(());
             }
+            // Events for this import are consecutive within the organization. The
+            // append trigger serializes organization writes for the transaction.
             let completed = sqlx::query_scalar!(
                 r#"SELECT COUNT(*) AS "count!" FROM journal_events
-                WHERE journal_id = $1 AND event_id >= $2 AND event_id <= $3 AND event_id <= $4"#,
-                journal_id as JournalId,
+                WHERE organization_id = $1 AND event_id >= $2 AND event_id <= $3 AND event_id <= $4"#,
+                org_id as OrganizationId,
                 receipt.first_event_id,
                 receipt.last_event_id,
                 checkpoint,

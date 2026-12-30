@@ -15,6 +15,7 @@ use crate::journal::transaction::{
     EntryKind, EntrySide, FinancialPeriod, TransactionEntry, TransactionId,
 };
 use crate::journal::{Date, JournalId, Permissions};
+use crate::organization::OrganizationId;
 use crate::time::Timestamp;
 use chrono::Datelike;
 
@@ -22,7 +23,7 @@ id!(CancellationId, Ident::new16());
 
 #[expect(unused)]
 struct Cancellation {
-    id: CancellationId,
+    cancellation_id: CancellationId,
     date: Date,
     account_id: AccountId,
     payment_id: PaymentId,
@@ -35,8 +36,9 @@ impl JournalService {
     #[expect(clippy::too_many_arguments)]
     pub async fn create_cancellation(
         &self,
-        cancellation_id: CancellationId,
+        org_id: OrganizationId,
         journal_id: JournalId,
+        cancellation_id: CancellationId,
         transaction_id: TransactionId,
         date: Date,
         payment_id: PaymentId,
@@ -45,21 +47,32 @@ impl JournalService {
     ) -> JournalResult<EventId> {
         let mut tx = self.pool.begin().await?;
 
-        self.check_permissions_in_tx(
+        self.validate_permissions(org_id, authority, Permissions::CREATE)
+            .await?;
+        assert_stream_exists(
             &mut tx,
+            org_id,
+            Some(journal_id),
             journal_id,
-            authority,
-            Permissions::CREATE_CANCELLATION,
+            StreamType::Journal,
         )
         .await?;
 
-        assert_stream_exists(&mut tx, journal_id, payment_id, StreamType::Payment).await?;
+        assert_stream_exists(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            payment_id,
+            StreamType::Payment,
+        )
+        .await?;
 
         let last_payment_event = sqlx::query_scalar!(
-            r#"SELECT payload as "payload: JournalDomainEvent" from journal_events WHERE journal_id = $1 AND stream_id = $2 AND stream_type = $3 ORDER BY event_id DESC"#,
+            r#"SELECT payload as "payload: JournalDomainEvent" from journal_events WHERE organization_id = $4 AND journal_id = $1 AND stream_id = $2 AND stream_type = $3 ORDER BY event_id DESC"#,
             journal_id as JournalId,
             payment_id as PaymentId,
-            StreamType::Payment as i16
+            StreamType::Payment as i16,
+            org_id as OrganizationId,
         ).fetch_one(&mut *tx).await?;
 
         let (payment_lines, payee, account_id) = match last_payment_event {
@@ -70,7 +83,7 @@ impl JournalService {
                 ..
             } => (lines, payee, account_id),
             _ => Err(JournalError::UnexpectedEventType {
-                stream_type: StreamType::Journal,
+                stream_type: StreamType::Payment,
                 event_type: last_payment_event.event_type(),
             })?,
         };
@@ -78,6 +91,7 @@ impl JournalService {
         append_creation_event_in_tx(
             &mut tx,
             JournalDomainEvent::CancellationCreated {
+                organization_id: org_id,
                 cancellation_id,
                 payment_id,
                 journal_id,
@@ -85,7 +99,6 @@ impl JournalService {
                 lines: payment_lines.clone(),
                 transaction_id,
             },
-            None,
             authority,
             timestamp,
             None,
@@ -132,6 +145,7 @@ impl JournalService {
         let event_id = append_creation_event_in_tx(
             &mut tx,
             JournalDomainEvent::TransactionCreated {
+                organization_id: org_id,
                 transaction_id,
                 journal_id,
                 entries: TransactionEntries(transaction_entries),
@@ -141,7 +155,6 @@ impl JournalService {
                     date.format("%Y-%m-%d")
                 ))?),
             },
-            None,
             authority,
             timestamp,
             None,

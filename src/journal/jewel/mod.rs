@@ -1,3 +1,4 @@
+use crate::organization::OrganizationId;
 use std::cmp::min;
 use std::io::Write;
 mod accounting;
@@ -14,7 +15,7 @@ use crate::journal::JournalId;
 use crate::journal::error::{JournalError, JournalResult};
 use crate::journal::file::{FileId, ObjectStore};
 use crate::journal::jewel::extract::{JewelData, jewel_extract};
-use crate::journal::layout::layout;
+use crate::journal::layout::organization_layout;
 use crate::journal::service::JournalService;
 use crate::journal::transaction::FinancialPeriod;
 use crate::{BackendType, StateType};
@@ -56,7 +57,7 @@ pub enum JewelImportError {
     MissingVendor(i64),
     #[error("{0}")]
     InvalidData(String),
-    #[error("This file has already been imported into this journal")]
+    #[error("This Jewel database has already been imported into this organization")]
     AlreadyImported,
 }
 
@@ -97,10 +98,11 @@ impl IntoResponse for JewelImportError {
 pub async fn view_db(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path((journal_id, file_id)): Path<(String, String)>,
+    Path((org_id, journal_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Markup, JournalError> {
     let user = get_user(session)?;
     let user_authority = Authority::Direct(Actor::User(user.id));
+    let org_id = OrganizationId::from_str(&org_id)?;
     let journal_id_res = JournalId::from_str(&journal_id);
     let file_id_res = FileId::from_str(&file_id);
 
@@ -108,11 +110,11 @@ pub async fn view_db(
     const NUM_MONTHS: usize = 36;
     const TOP_EXPENSE_LIST_SIZE: usize = 10;
 
-    let markup = if let Ok(journal_id) = journal_id_res
+    let markup = if let Ok(journal_id) = &journal_id_res
         && let Ok(file_id) = file_id_res
     {
         html! {
-            @match state.journal_service.get_jewel_db(journal_id, file_id, user_authority, NUM_MONTHS as u32, TOP_EXPENSE_LIST_SIZE).await {
+            @match state.journal_service.get_jewel_db(org_id, *journal_id, file_id, user_authority, NUM_MONTHS as u32, TOP_EXPENSE_LIST_SIZE).await {
                 Ok(JewelData {standard_stats, accounts, ..}) => div {
                     @let current_date = Utc::now();
 
@@ -262,19 +264,28 @@ pub async fn view_db(
         }
     };
 
-    Ok(layout(None, true, Some(&journal_id), markup))
+    Ok(organization_layout(
+        None,
+        Some(org_id),
+        journal_id_res.ok(),
+        markup,
+    ))
 }
 
 impl JournalService {
     pub(crate) async fn get_jewel_db(
         &self,
+        org_id: OrganizationId,
         journal_id: JournalId,
         file_id: FileId,
         authority: Authority,
         history_length_months: u32,
         top_expense_list_size: usize,
     ) -> JournalResult<JewelData> {
-        let file_key = self.get_file(file_id, journal_id, authority).await?.key();
+        let file_key = self
+            .get_file(org_id, journal_id, file_id, authority)
+            .await?
+            .key();
 
         let (mdb_file, mdb_file_path) = match self.object_store() {
             ObjectStore::S3 {

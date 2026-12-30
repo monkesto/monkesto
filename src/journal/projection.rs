@@ -1,6 +1,7 @@
 use crate::journal::service::{EventId, JournalService};
 use crate::journal::transaction::entry::EntryKind;
 use crate::journal::{JournalDomainEvent, JournalId};
+use crate::organization::OrganizationId;
 use crate::proto::journal::transaction::entry::entry::ProtoTransactionEntries;
 use axum_login::tracing::error;
 use prost::Message;
@@ -64,13 +65,13 @@ pub(super) async fn run(pool: PgPool) -> Result<!, sqlx::Error> {
 async fn project_incoming_events(pool: &PgPool) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let Some(claim) = sqlx::query!(
-        r#"SELECT p.journal_id AS "journal_id: JournalId", p.last_processed_event_id
+        r#"SELECT p.organization_id AS "organization_id: OrganizationId", p.last_processed_event_id
          FROM journal_projection_checkpoint p
          WHERE p.retry_after <= now() AND EXISTS (
              SELECT 1 FROM journal_events e
-             WHERE e.journal_id = p.journal_id AND e.event_id > p.last_processed_event_id
+             WHERE e.organization_id = p.organization_id AND e.event_id > p.last_processed_event_id
          )
-         ORDER BY p.last_processed_event_id, p.journal_id
+         ORDER BY p.last_processed_event_id, p.organization_id
          LIMIT 1
          FOR UPDATE OF p SKIP LOCKED"#,
     )
@@ -81,18 +82,18 @@ async fn project_incoming_events(pool: &PgPool) -> Result<bool, sqlx::Error> {
         return Ok(false);
     };
 
-    let journal_id = claim.journal_id;
+    let org_id = claim.organization_id;
     let checkpoint = claim.last_processed_event_id;
 
-    // Keep the journal lock while recording a retry after a failed batch.
+    // Keep the organization checkpoint lock while recording a retry after a failed batch.
     let mut batch = tx.begin().await?;
     let applied = async {
         let events = sqlx::query!(
-            r#"SELECT event_id, payload AS "payload: JournalDomainEvent" FROM journal_events
-         WHERE journal_id = $1 AND event_id > $2
+            r#"SELECT event_id, journal_id AS "journal_id: JournalId", payload FROM journal_events
+         WHERE organization_id = $1 AND event_id > $2
          ORDER BY event_id
          LIMIT $3"#,
-            journal_id as JournalId,
+            org_id as OrganizationId,
             checkpoint,
             BATCH_SIZE,
         )
@@ -105,13 +106,17 @@ async fn project_incoming_events(pool: &PgPool) -> Result<bool, sqlx::Error> {
 
         let mut records = Vec::with_capacity(events.len());
         for row in events {
-            if row.payload.journal_id() != journal_id {
+            let payload = JournalDomainEvent::decode_payload(&row.payload, org_id)
+                .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
+            if payload.organization_id() != org_id || payload.journal_id() != row.journal_id {
                 return Err(sqlx::Error::Protocol(format!(
-                    "journal {journal_id} event {} has a different journal in its payload",
+                    "organization {org_id} event {} has a different scope in its payload",
                     row.event_id,
                 )));
             }
-            records.push(projection_record(row.event_id, row.payload));
+            let mut record = projection_record(row.event_id, payload);
+            record["journal_id"] = json!(row.journal_id.map(|journal_id| journal_id.to_string()));
+            records.push(record);
         }
 
         sqlx::query!(
@@ -119,11 +124,11 @@ async fn project_incoming_events(pool: &PgPool) -> Result<bool, sqlx::Error> {
                  UPDATE journal_projection_checkpoint
                  SET last_processed_event_id = apply_journal_projection_batch($1, $2),
                      retry_after = '-infinity'
-                 WHERE journal_id = $1
-                 RETURNING journal_id
+                 WHERE organization_id = $1
+                 RETURNING organization_id
              )
-             SELECT pg_notify($3, journal_id) FROM advanced",
-            journal_id as JournalId,
+             SELECT pg_notify($3, organization_id) FROM advanced",
+            org_id as OrganizationId,
             Json(records) as Json<Vec<Value>>,
             APPLICATION_CHANNEL,
         )
@@ -137,12 +142,12 @@ async fn project_incoming_events(pool: &PgPool) -> Result<bool, sqlx::Error> {
         Ok(()) => batch.commit().await?,
         Err(err) => {
             batch.rollback().await?;
-            error!(%err, %journal_id, checkpoint, "failed to apply journal projection batch");
+            error!(%err, %org_id, checkpoint, "failed to apply journal projection batch");
             sqlx::query!(
                 "UPDATE journal_projection_checkpoint
                  SET retry_after = now() + interval '5 seconds'
-                 WHERE journal_id = $1",
-                journal_id as JournalId,
+                 WHERE organization_id = $1",
+                org_id as OrganizationId,
             )
             .execute(&mut *tx)
             .await?;
@@ -154,13 +159,13 @@ async fn project_incoming_events(pool: &PgPool) -> Result<bool, sqlx::Error> {
 
 pub(super) async fn forward_applications(
     mut listener: PgListener,
-    applications: broadcast::Sender<JournalId>,
+    applications: broadcast::Sender<OrganizationId>,
 ) {
     loop {
         match listener.recv().await {
             Ok(notification) => {
-                if let Ok(journal_id) = notification.payload().parse() {
-                    let _ = applications.send(journal_id);
+                if let Ok(org_id) = notification.payload().parse() {
+                    let _ = applications.send(org_id);
                 }
             }
             Err(sqlx::Error::PoolClosed) => return,
@@ -182,18 +187,18 @@ impl JournalService {
         let mut applications = self.projection_applications.subscribe();
         loop {
             let progress = sqlx::query!(
-                r#"SELECT e.journal_id AS "journal_id: JournalId",
+                r#"SELECT e.organization_id AS "organization_id: OrganizationId",
                           p.last_processed_event_id >= e.event_id AS "projected!"
                    FROM journal_events e
-                   JOIN journal_projection_checkpoint p USING (journal_id)
+                   JOIN journal_projection_checkpoint p USING (organization_id)
                    WHERE e.event_id = $1"#,
                 event_id,
             )
             .fetch_optional(&self.pool)
             .await;
-            let journal_id = match progress {
+            let organization_id = match progress {
                 Ok(Some(progress)) if progress.projected => return,
-                Ok(Some(progress)) => Some(progress.journal_id),
+                Ok(Some(progress)) => Some(progress.organization_id),
                 Ok(None) => None,
                 Err(err) => {
                     error!(%err, event_id, "failed to read journal projection checkpoint");
@@ -204,7 +209,9 @@ impl JournalService {
             let _ = timeout(Duration::from_secs(1), async {
                 loop {
                     match applications.recv().await {
-                        Ok(applied) if journal_id.is_none_or(|id| id == applied) => break,
+                        Ok(applied) if organization_id.is_none_or(|org_id| org_id == applied) => {
+                            break;
+                        }
                         Ok(_) => {}
                         Err(_) => break,
                     }
@@ -219,30 +226,11 @@ fn projection_record(event_id: EventId, event: JournalDomainEvent) -> Value {
     use JournalDomainEvent::*;
 
     match event {
-        JournalCreated { owner, name, .. } => json!({
-            "event_id": event_id, "kind": "JournalCreated", "owner_id": owner.as_str(),
+        JournalCreated { name, .. } => json!({
+            "event_id": event_id, "kind": "JournalCreated",
             "name": name.as_ref()
         }),
         JournalDeleted { .. } => json!({ "event_id": event_id, "kind": "JournalDeleted" }),
-        MemberAdded {
-            user_id,
-            permissions,
-            ..
-        } => json!({
-            "event_id": event_id, "kind": "MemberAdded", "user_id": user_id.as_str(),
-            "permissions": permissions.bits()
-        }),
-        MemberPermissionsUpdated {
-            user_id,
-            permissions,
-            ..
-        } => json!({
-            "event_id": event_id, "kind": "MemberPermissionsUpdated", "user_id": user_id.as_str(),
-            "permissions": permissions.bits()
-        }),
-        MemberRemoved { user_id, .. } => json!({
-            "event_id": event_id, "kind": "MemberRemoved", "user_id": user_id.as_str()
-        }),
         AccountCreated {
             account_id,
             name,

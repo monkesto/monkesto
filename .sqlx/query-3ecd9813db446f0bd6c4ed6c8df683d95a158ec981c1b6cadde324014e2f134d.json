@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            CREATE TABLE IF NOT EXISTS authn.verification_codes (\n                email TEXT NOT NULL PRIMARY KEY ,\n                code int4 NOT NULL,\n                timestamp TIMESTAMP NOT NULL DEFAULT now()\n            )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "3ecd9813db446f0bd6c4ed6c8df683d95a158ec981c1b6cadde324014e2f134d"
+}

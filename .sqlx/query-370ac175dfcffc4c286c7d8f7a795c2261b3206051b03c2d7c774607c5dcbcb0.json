@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT code from authn.verification_codes where email = $1 AND timestamp >= NOW() - INTERVAL '15 minutes';\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "code",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "370ac175dfcffc4c286c7d8f7a795c2261b3206051b03c2d7c774607c5dcbcb0"
+}

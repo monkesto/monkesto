@@ -21,21 +21,21 @@ pub struct RoleIndex {
 impl RoleIndex {
     pub async fn try_new(pool: PgPool, event_store: AuthzEventStore) -> Result<Self, sqlx::Error> {
         sqlx::query!(
-            r#"CREATE TABLE IF NOT EXISTS authz_role (
+            r#"CREATE TABLE IF NOT EXISTS authz.authz_role (
             id TEXT PRIMARY KEY, name BYTEA NOT NULL, latest_event_id BIGINT NOT NULL
         )"#,
         )
         .execute(&pool)
         .await?;
         sqlx::query!(
-            r#"CREATE TABLE IF NOT EXISTS authz_role_actor (
+            r#"CREATE TABLE IF NOT EXISTS authz.authz_role_actor (
             role_id TEXT NOT NULL, actor BYTEA NOT NULL, PRIMARY KEY (role_id, actor)
         )"#,
         )
         .execute(&pool)
         .await?;
         sqlx::query!(
-            "CREATE INDEX IF NOT EXISTS authz_role_actor_actor_idx ON authz_role_actor (actor)",
+            "CREATE INDEX IF NOT EXISTS authz_role_actor_actor_idx ON authz.authz_role_actor (actor)",
         )
         .execute(&pool)
         .await?;
@@ -66,7 +66,7 @@ impl RoleIndex {
 
     pub async fn find_role(&self, role_id: RoleId) -> Result<RoleState, RoleIndexError> {
         let name = sqlx::query_scalar!(
-            r#"SELECT name as "name: Name" FROM authz_role WHERE id = $1"#,
+            r#"SELECT name as "name: Name" FROM authz.authz_role WHERE id = $1"#,
             role_id as RoleId
         )
         .fetch_optional(&self.pool)
@@ -74,7 +74,7 @@ impl RoleIndex {
 
         if let Some(name) = name {
             let actors = sqlx::query_scalar!(
-                r#"SELECT actor as "actor: Actor" FROM authz_role_actor WHERE role_id = $1"#,
+                r#"SELECT actor as "actor: Actor" FROM authz.authz_role_actor WHERE role_id = $1"#,
                 role_id as RoleId
             )
             .fetch_all(&self.pool)
@@ -90,7 +90,7 @@ impl RoleIndex {
 
     pub async fn find_roles(&self, actor: &Actor) -> Result<HashSet<RoleId>, RoleIndexError> {
         Ok(sqlx::query_scalar!(
-            r#"SELECT role_id as "role_id: RoleId" FROM authz_role_actor WHERE actor = $1"#,
+            r#"SELECT role_id as "role_id: RoleId" FROM authz.authz_role_actor WHERE actor = $1"#,
             actor as &Actor
         )
         .fetch_all(&self.pool)
@@ -100,9 +100,10 @@ impl RoleIndex {
     }
 
     pub async fn find_all_roles(&self) -> Result<Vec<(RoleId, RoleState)>, RoleIndexError> {
-        let roles = sqlx::query_scalar!(r#"SELECT id as "id: RoleId" FROM authz_role ORDER BY id"#)
-            .fetch_all(&self.pool)
-            .await?;
+        let roles =
+            sqlx::query_scalar!(r#"SELECT id as "id: RoleId" FROM authz.authz_role ORDER BY id"#)
+                .fetch_all(&self.pool)
+                .await?;
         let mut result = Vec::with_capacity(roles.len());
         for id in roles {
             result.push((id, self.find_role(id).await?));
@@ -127,27 +128,27 @@ impl RoleIndex {
         let event_id = event.id();
         match event.into_inner() {
             AuthzEvent::RoleCreated { role_id, name, .. } => {
-                sqlx::query!("INSERT INTO authz_role (id, name, latest_event_id) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING", role_id as RoleId, name as Name, event_id)
+                sqlx::query!("INSERT INTO authz.authz_role (id, name, latest_event_id) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING", role_id as RoleId, name as Name, event_id)
                     .execute(&self.pool).await?;
             }
             AuthzEvent::RoleActorAdded { role_id, actor, .. } => {
                 let mut tx = self.pool.begin().await?;
-                sqlx::query!("INSERT INTO authz_role_actor (role_id, actor) VALUES ($1, $2) ON CONFLICT DO NOTHING", role_id as RoleId, actor as Actor)
+                sqlx::query!("INSERT INTO authz.authz_role_actor (role_id, actor) VALUES ($1, $2) ON CONFLICT DO NOTHING", role_id as RoleId, actor as Actor)
                     .execute(&mut *tx).await?;
-                sqlx::query!("UPDATE authz_role SET latest_event_id = GREATEST(latest_event_id, $1) WHERE id = $2", event_id, role_id as RoleId)
+                sqlx::query!("UPDATE authz.authz_role SET latest_event_id = GREATEST(latest_event_id, $1) WHERE id = $2", event_id, role_id as RoleId)
                     .execute(&mut *tx).await?;
                 tx.commit().await?;
             }
             AuthzEvent::RoleActorRemoved { role_id, actor, .. } => {
                 let mut tx = self.pool.begin().await?;
                 sqlx::query!(
-                    "DELETE FROM authz_role_actor WHERE role_id = $1 AND actor = $2",
+                    "DELETE FROM authz.authz_role_actor WHERE role_id = $1 AND actor = $2",
                     role_id as RoleId,
                     actor as Actor
                 )
                 .execute(&mut *tx)
                 .await?;
-                sqlx::query!("UPDATE authz_role SET latest_event_id = GREATEST(latest_event_id, $1) WHERE id = $2", event_id, role_id as RoleId)
+                sqlx::query!("UPDATE authz.authz_role SET latest_event_id = GREATEST(latest_event_id, $1) WHERE id = $2", event_id, role_id as RoleId)
                     .execute(&mut *tx).await?;
                 tx.commit().await?;
             }

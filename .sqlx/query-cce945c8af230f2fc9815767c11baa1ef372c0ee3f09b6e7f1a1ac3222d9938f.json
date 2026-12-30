@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            CREATE TABLE IF NOT EXISTS authn.passkeys (\n                id TEXT PRIMARY KEY,\n                user_id TEXT NOT NULL,\n                passkey BYTEA NOT NULL,\n                credential_id BYTEA NOT NULL\n            )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "cce945c8af230f2fc9815767c11baa1ef372c0ee3f09b6e7f1a1ac3222d9938f"
+}

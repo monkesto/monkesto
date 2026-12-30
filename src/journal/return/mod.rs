@@ -19,6 +19,7 @@ use crate::journal::transaction::{
     EntryKind, EntrySide, FinancialPeriod, TransactionEntry, TransactionId,
 };
 use crate::journal::{Date, JournalId, Permissions};
+use crate::organization::OrganizationId;
 use crate::proto::DecodeError;
 use crate::proto::journal::r#return::r#return::ProtoReturnSource;
 use crate::time::Timestamp;
@@ -101,7 +102,7 @@ impl IntoResponse for ReturnValidationError {
 
 #[expect(unused)]
 pub struct Return {
-    id: ReturnId,
+    return_id: ReturnId,
     date: Date,
     account: AccountId,
     deposit: DepositId,
@@ -150,8 +151,9 @@ impl JournalService {
     #[expect(clippy::too_many_arguments)]
     pub async fn create_return(
         &self,
-        id: ReturnId,
+        org_id: OrganizationId,
         journal_id: JournalId,
+        return_id: ReturnId,
         transaction_id: TransactionId,
         date: Date,
         deposit_id: DepositId,
@@ -163,18 +165,28 @@ impl JournalService {
         use ReturnValidationError::*;
         let mut tx = self.pool.begin().await?;
 
-        self.check_permissions_in_tx(&mut tx, journal_id, authority, Permissions::CREATE_DEPOSIT)
+        self.validate_permissions(org_id, authority, Permissions::CREATE)
             .await?;
+        assert_stream_exists(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            journal_id,
+            StreamType::Journal,
+        )
+        .await?;
 
-        assert_stream_exists(&mut tx, journal_id, deposit_id, StreamType::Deposit).await?;
+        assert_stream_exists(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            deposit_id,
+            StreamType::Deposit,
+        )
+        .await?;
 
-        let mut deposit_events = sqlx::query_scalar!(
-            r#"SELECT payload as "payload: JournalDomainEvent" FROM journal_events WHERE journal_id = $1 AND stream_id = $2 AND stream_type = $3 ORDER BY event_id"#,
-            journal_id as JournalId,
-            deposit_id as DepositId,
-            StreamType::Deposit as i16
-        ).fetch_all(&mut *tx)
-            .await?;
+        let mut deposit_events =
+            Deposit::load_events(org_id, journal_id, deposit_id, &mut tx).await?;
 
         // TODO(Gabriel): for now, we are ignoring deposit modifications since the last submission
         while let Some(ev) = deposit_events.last()
@@ -265,7 +277,8 @@ impl JournalService {
         append_creation_event_in_tx(
             &mut tx,
             JournalDomainEvent::ReturnCreated {
-                return_id: id,
+                organization_id: org_id,
+                return_id,
                 journal_id,
                 deposit_id,
                 instrument: reversed_instrument.clone(),
@@ -273,7 +286,6 @@ impl JournalService {
                 date,
                 transaction_id,
             },
-            None,
             authority,
             timestamp,
             None,
@@ -330,6 +342,7 @@ impl JournalService {
         let event_id = append_creation_event_in_tx(
             &mut tx,
             JournalDomainEvent::TransactionCreated {
+                organization_id: org_id,
                 transaction_id,
                 journal_id,
                 entries: TransactionEntries(transaction_entries),
@@ -339,7 +352,6 @@ impl JournalService {
                     date.format("%Y-%m-%d")
                 ))?),
             },
-            None,
             authority,
             timestamp,
             None,

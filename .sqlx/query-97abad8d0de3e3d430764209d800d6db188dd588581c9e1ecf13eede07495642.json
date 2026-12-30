@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.organization_id AS \"organization_id: OrganizationId\", p.last_processed_event_id\n         FROM journal_projection_checkpoint p\n         WHERE p.retry_after <= now() AND EXISTS (\n             SELECT 1 FROM journal_events e\n             WHERE e.organization_id = p.organization_id AND e.event_id > p.last_processed_event_id\n         )\n         ORDER BY p.last_processed_event_id, p.organization_id\n         LIMIT 1\n         FOR UPDATE OF p SKIP LOCKED",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "organization_id: OrganizationId",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "last_processed_event_id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "97abad8d0de3e3d430764209d800d6db188dd588581c9e1ecf13eede07495642"
+}

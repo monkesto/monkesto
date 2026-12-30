@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM authn.verification_codes WHERE timestamp < NOW() - INTERVAL '15 minutes'\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "b9c32d5f3296f7ac8908c6e525e3da34b1f041294997dd4a48e28cf6bffbd260"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO jewel_imports (organization_id, file_id, file_hash)\n             SELECT organization_id, id, hash FROM files\n             WHERE organization_id = $1 AND journal_id = $2 AND id = $3\n             ON CONFLICT DO NOTHING RETURNING file_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "file_id",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "94f1e009364e560642b136db10c45bb4ce909cbfdf7f8ed3f0776562a286958f"
+}

@@ -1,4 +1,6 @@
-CREATE OR REPLACE FUNCTION apply_journal_projection_batch(p_journal_id TEXT, p_events JSONB)
+DROP FUNCTION IF EXISTS apply_journal_projection_batch(TEXT, JSONB);
+
+CREATE FUNCTION apply_journal_projection_batch(p_organization_id TEXT, p_events JSONB)
 RETURNS BIGINT
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -12,11 +14,9 @@ BEGIN
         FROM jsonb_to_recordset(p_events) AS event (
             event_id BIGINT,
             kind TEXT,
+            journal_id TEXT,
             id TEXT,
-            owner_id TEXT,
-            user_id TEXT,
             name TEXT,
-            permissions INTEGER,
             account_type SMALLINT,
             financial_period SMALLINT,
             memo TEXT,
@@ -32,31 +32,22 @@ BEGIN
         last_event_id := e.event_id;
         CASE e.kind
             WHEN 'JournalCreated' THEN
-                INSERT INTO journals (id, owner_id, name)
-                VALUES (p_journal_id, e.owner_id, e.name)
+                INSERT INTO journals (organization_id, id, name)
+                VALUES (p_organization_id, e.journal_id, e.name)
                 ON CONFLICT DO NOTHING;
             WHEN 'JournalDeleted' THEN
-                DELETE FROM journals WHERE id = p_journal_id;
-            WHEN 'MemberAdded' THEN
-                INSERT INTO journal_members (user_id, journal_id, permissions)
-                VALUES (e.user_id, p_journal_id, e.permissions)
-                ON CONFLICT DO NOTHING;
-            WHEN 'MemberPermissionsUpdated' THEN
-                UPDATE journal_members SET permissions = e.permissions
-                WHERE journal_id = p_journal_id AND user_id = e.user_id;
-            WHEN 'MemberRemoved' THEN
-                DELETE FROM journal_members WHERE journal_id = p_journal_id AND user_id = e.user_id;
+                DELETE FROM journals WHERE organization_id = p_organization_id AND id = e.journal_id;
             WHEN 'AccountCreated' THEN
-                INSERT INTO accounts (id, journal_id, name, balance, account_type)
-                VALUES (e.id, p_journal_id, e.name, 0, e.account_type)
+                INSERT INTO accounts (organization_id, id, name, balance, account_type)
+                VALUES (p_organization_id, e.id, e.name, 0, e.account_type)
                 ON CONFLICT DO NOTHING;
             WHEN 'AccountRenamed' THEN
-                UPDATE accounts SET name = e.name WHERE journal_id = p_journal_id AND id = e.id;
+                UPDATE accounts SET name = e.name WHERE organization_id = p_organization_id AND id = e.id;
             WHEN 'AccountDeleted' THEN
-                DELETE FROM accounts WHERE journal_id = p_journal_id AND id = e.id;
+                DELETE FROM accounts WHERE organization_id = p_organization_id AND id = e.id;
             WHEN 'TransactionCreated' THEN
-                INSERT INTO transactions (id, journal_id, financial_period, memo, entries)
-                VALUES (e.id, p_journal_id, e.financial_period, e.memo, decode(e.entries, 'hex'))
+                INSERT INTO transactions (organization_id, id, journal_id, financial_period, memo, entries)
+                VALUES (p_organization_id, e.id, e.journal_id, e.financial_period, e.memo, decode(e.entries, 'hex'))
                 ON CONFLICT DO NOTHING;
                 CONTINUE WHEN NOT FOUND;
 
@@ -69,35 +60,35 @@ BEGIN
                     balance_delta := CASE WHEN entry.entry_side = 1 THEN -entry.amount ELSE entry.amount END;
                     IF entry.account_id IS NOT NULL THEN
                         UPDATE accounts SET balance = balance + balance_delta
-                        WHERE journal_id = p_journal_id AND id = entry.account_id;
+                        WHERE organization_id = p_organization_id AND id = entry.account_id;
                     END IF;
                     IF entry.fund_id IS NOT NULL THEN
                         UPDATE funds SET balance = balance + balance_delta
-                        WHERE journal_id = p_journal_id AND id = entry.fund_id;
+                        WHERE organization_id = p_organization_id AND id = entry.fund_id;
                         IF NOT FOUND THEN
-                            RAISE EXCEPTION 'journal % event %: missing fund %', p_journal_id, e.event_id, entry.fund_id;
+                            RAISE EXCEPTION 'journal % event %: missing fund %', e.journal_id, e.event_id, entry.fund_id;
                         END IF;
                         UPDATE activities SET balance = balance - balance_delta
-                        WHERE journal_id = p_journal_id AND id = entry.activity_id;
+                        WHERE organization_id = p_organization_id AND id = entry.activity_id;
                     END IF;
                     IF NOT FOUND THEN
                         RAISE EXCEPTION 'journal % event %: missing balance target %',
-                            p_journal_id, e.event_id, COALESCE(entry.account_id, entry.activity_id);
+                            e.journal_id, e.event_id, COALESCE(entry.account_id, entry.activity_id);
                     END IF;
                 END LOOP;
             WHEN 'FileUploaded' THEN
-                INSERT INTO files (id, journal_id, hash, name)
-                VALUES (e.id, p_journal_id, decode(e.hash, 'hex'), e.name)
+                INSERT INTO files (organization_id, id, journal_id, hash, name)
+                VALUES (p_organization_id, e.id, e.journal_id, decode(e.hash, 'hex'), e.name)
                 ON CONFLICT DO NOTHING;
             WHEN 'FileDeleted' THEN
-                DELETE FROM files WHERE journal_id = p_journal_id AND id = e.id;
+                DELETE FROM files WHERE organization_id = p_organization_id AND journal_id = e.journal_id AND id = e.id;
             WHEN 'FundCreated' THEN
-                INSERT INTO funds (id, journal_id, name, balance)
-                VALUES (e.id, p_journal_id, e.name, 0)
+                INSERT INTO funds (organization_id, id, name, balance)
+                VALUES (p_organization_id, e.id, e.name, 0)
                 ON CONFLICT DO NOTHING;
             WHEN 'ActivityCreated' THEN
-                INSERT INTO activities (id, journal_id, name, balance, activity_kind)
-                VALUES (e.id, p_journal_id, e.name, 0, e.activity_kind)
+                INSERT INTO activities (organization_id, id, name, balance, activity_kind)
+                VALUES (p_organization_id, e.id, e.name, 0, e.activity_kind)
                 ON CONFLICT DO NOTHING;
             WHEN 'Unused' THEN
                 NULL;

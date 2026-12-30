@@ -2,10 +2,10 @@ use crate::BackendType;
 use crate::StateType;
 use crate::authn::get_user;
 use crate::authority::{Actor, Authority};
-use crate::journal::JournalId;
 use crate::journal::activity::{ActivityId, ActivityKind};
 use crate::journal::error::JournalError;
 use crate::name::Name;
+use crate::organization::OrganizationId;
 use crate::time::{DefaultTimeProvider, TimeProvider};
 use axum::extract::Path;
 use axum::extract::State;
@@ -24,10 +24,10 @@ pub struct CreateActivityForm {
 pub async fn create_activity(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path(id): Path<String>,
+    Path(org_id): Path<String>,
     Form(form): Form<CreateActivityForm>,
 ) -> Result<Redirect, JournalError> {
-    let journal_id = JournalId::from_str(&id)?;
+    let org_id = OrganizationId::from_str(&org_id)?;
 
     let user = get_user(session)?;
 
@@ -37,8 +37,8 @@ pub async fn create_activity(
     let event_id = state
         .journal_service
         .create_activity(
+            org_id,
             ActivityId::new(),
-            journal_id,
             name,
             kind,
             Authority::Direct(Actor::User(user.id)),
@@ -48,5 +48,5 @@ pub async fn create_activity(
 
     state.journal_service.wait_for(event_id).await;
 
-    Ok(Redirect::to(&format!("/journal/{}/activity", id)))
+    Ok(Redirect::to(&format!("/journal/{org_id}/activity")))
 }

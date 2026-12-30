@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT id as \"id: UserId\", email as \"email: Email\", webauthn_uuid FROM authn.users WHERE id = ANY($1)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: UserId",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "email: Email",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "webauthn_uuid",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "89c2bc80a9b9b51d5dde8a19b0797e6565a4d81ddad5c4e43eb51f91a8aec36a"
+}

@@ -19,6 +19,7 @@ use crate::journal::transaction::entry::{EntryKind, EntrySide, TransactionEntrie
 use crate::journal::transaction::memo::Memo;
 use crate::journal::transaction::{FinancialPeriod, TransactionEntry, TransactionId};
 use crate::name::Name;
+use crate::organization::OrganizationId;
 use crate::time::{TimeProvider, Timestamp};
 use chrono::Utc;
 use serde::Serialize;
@@ -62,7 +63,7 @@ struct ImportedInstrument {
 }
 
 struct ImportedPayment {
-    id: PaymentId,
+    payment_id: PaymentId,
     balances: Balances,
     cancelled: bool,
 }
@@ -75,7 +76,24 @@ struct Envelope {
     reference: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+struct ActivityPosting {
+    scope: ActivityScope,
+    activity_id: Option<ActivityId>,
+}
+
+impl ActivityPosting {
+    fn by_fund(scope: ActivityScope) -> Self {
+        Self {
+            scope,
+            activity_id: None,
+        }
+    }
+}
+
 struct EventBuilder {
+    donation_activity_id: ActivityId,
+    organization_id: OrganizationId,
     journal_id: JournalId,
     events: Vec<PreparedEvent>,
     accounts: HashMap<i64, AccountId>,
@@ -110,7 +128,12 @@ impl EventBuilder {
         self.events.push(PreparedEvent { payload, timestamp });
     }
 
-    fn lines(&self, funds: &Balances, sign: i64) -> JournalResult<Vec<Line>> {
+    fn lines(
+        &self,
+        funds: &Balances,
+        sign: i64,
+        activity_id: Option<ActivityId>,
+    ) -> JournalResult<Vec<Line>> {
         funds
             .iter()
             .map(|(&account, &amount)| {
@@ -125,7 +148,7 @@ impl EventBuilder {
                         )
                     })?,
                     fund: fund.fund_id,
-                    activity: fund.activity_id,
+                    activity: activity_id.unwrap_or(fund.activity_id),
                 })
             })
             .collect()
@@ -137,7 +160,7 @@ impl EventBuilder {
         memo: &str,
         timestamp: Timestamp,
         period: FinancialPeriod,
-        scope: ActivityScope,
+        activity: ActivityPosting,
         detail: Option<(TransactionId, &[(PartyId, i64)])>,
     ) -> JournalResult<()> {
         let mut entries = Vec::new();
@@ -159,9 +182,9 @@ impl EventBuilder {
                 difference -= i128::from(amount);
                 (
                     EntryKind::Activity {
-                        activity_id: fund.activity_id,
+                        activity_id: activity.activity_id.unwrap_or(fund.activity_id),
                         fund_id: fund.fund_id,
-                        scope,
+                        scope: activity.scope,
                     },
                     i128::from(amount),
                 )
@@ -195,6 +218,7 @@ impl EventBuilder {
         self.push(
             JournalDomainEvent::TransactionCreated {
                 transaction_id,
+                organization_id: self.organization_id,
                 journal_id: self.journal_id,
                 period,
                 memo: Some(Memo::try_new(memo.to_owned())?),
@@ -209,7 +233,7 @@ impl EventBuilder {
         &mut self,
         journal: &JewelJournal,
         balances: &Balances,
-        scope: ActivityScope,
+        activity: ActivityPosting,
         detail: Option<(TransactionId, &[(PartyId, i64)])>,
     ) -> JournalResult<()> {
         self.transaction(
@@ -217,7 +241,7 @@ impl EventBuilder {
             &journal.memo,
             journal.date.get_time(),
             FinancialPeriod::from(journal.accounting_date),
-            scope,
+            activity,
             detail,
         )
     }
@@ -231,12 +255,13 @@ impl EventBuilder {
         let bank = journal.z_single_account_id;
         let mut funds = balances.clone();
         let amount = funds.remove(&bank).unwrap_or_default();
-        let lines = self.lines(&funds, -1)?;
+        let lines = self.lines(&funds, -1, None)?;
         let payment_id = PaymentId::new();
         let transaction_id = TransactionId::new();
         self.push(
             JournalDomainEvent::PaymentCreated {
                 payment_id,
+                organization_id: self.organization_id,
                 journal_id: self.journal_id,
                 account_id: self.accounts[&bank],
                 payee,
@@ -259,7 +284,7 @@ impl EventBuilder {
         self.journal_transaction(
             journal,
             balances,
-            ActivityScope::External,
+            ActivityPosting::by_fund(ActivityScope::External),
             Some((transaction_id, &[(payee, -amount)])),
         )?;
         Ok(payment_id)
@@ -300,16 +325,17 @@ impl EventBuilder {
                     && matches.next().is_none()
                 {
                     payment.cancelled = true;
-                    let payment_id = payment.id;
+                    let payment_id = payment.payment_id;
                     reverse.remove(&bank);
                     let transaction_id = TransactionId::new();
                     self.push(
                         JournalDomainEvent::CancellationCreated {
                             cancellation_id: CancellationId::new(),
+                            organization_id: self.organization_id,
                             journal_id: self.journal_id,
                             date: journal.date.date_naive(),
                             payment_id,
-                            lines: self.lines(&reverse, -1)?,
+                            lines: self.lines(&reverse, -1, None)?,
                             transaction_id,
                         },
                         journal.date.get_time(),
@@ -317,7 +343,7 @@ impl EventBuilder {
                     self.journal_transaction(
                         journal,
                         balances,
-                        ActivityScope::External,
+                        ActivityPosting::by_fund(ActivityScope::External),
                         Some((transaction_id, &[(payee, -amount)])),
                     )?;
                     return Ok(true);
@@ -326,10 +352,10 @@ impl EventBuilder {
         }
 
         // Preserve a vendor credit as a signed payment when there is no identified cancellation.
-        let id = self.payment(journal, balances, payee)?;
+        let payment_id = self.payment(journal, balances, payee)?;
         if amount < 0 && journal.sequence_number > 0 {
             self.payments.entry(key).or_default().push(ImportedPayment {
-                id,
+                payment_id,
                 balances: balances.clone(),
                 cancelled: false,
             });
@@ -352,9 +378,15 @@ fn entry(entry_kind: EntryKind, amount: i128, index: usize) -> TransactionEntry 
 }
 
 impl PreparedImport {
-    pub fn new(data: JewelData, journal_id: JournalId) -> JournalResult<Self> {
+    pub fn new(
+        data: JewelData,
+        org_id: OrganizationId,
+        journal_id: JournalId,
+    ) -> JournalResult<Self> {
         let mut builder = EventBuilder {
+            organization_id: org_id,
             journal_id,
+            donation_activity_id: ActivityId::new(),
             events: Vec::new(),
             accounts: HashMap::new(),
             funds: HashMap::new(),
@@ -365,6 +397,15 @@ impl PreparedImport {
             bank_fee_party: None,
         };
         let mut timestamp = Utc::now();
+        builder.push(
+            JournalDomainEvent::ActivityCreated {
+                organization_id: org_id,
+                activity_id: builder.donation_activity_id,
+                activity_name: Name::try_new("donation".to_owned())?,
+                activity_kind: ActivityKind::Income,
+            },
+            timestamp.get_time(),
+        );
         for (&account, source) in &data.accounts {
             if !source.active {
                 continue;
@@ -385,7 +426,7 @@ impl PreparedImport {
                 builder.accounts.insert(account, account_id);
                 builder.events.push(PreparedEvent {
                     payload: JournalDomainEvent::AccountCreated {
-                        journal_id,
+                        organization_id: org_id,
                         account_id,
                         account_type: AccountType::Asset,
                         name,
@@ -405,7 +446,7 @@ impl PreparedImport {
                 builder.events.push(PreparedEvent {
                     payload: JournalDomainEvent::ActivityCreated {
                         activity_id,
-                        journal_id,
+                        organization_id: org_id,
                         activity_name: name.clone(),
                         // Preserve existing activity metadata. Entry sides depend
                         // only on the bank/fund role and signed source amount.
@@ -421,7 +462,7 @@ impl PreparedImport {
                 builder.events.push(PreparedEvent {
                     payload: JournalDomainEvent::FundCreated {
                         fund_id,
-                        journal_id,
+                        organization_id: org_id,
                         fund_name: name,
                     },
                     timestamp: timestamp.get_time(),
@@ -440,7 +481,7 @@ impl PreparedImport {
             builder.events.push(PreparedEvent {
                 payload: JournalDomainEvent::PartyCreated {
                     party_id,
-                    journal_id,
+                    organization_id: org_id,
                     name: Name::try_new(source.name.clone())?,
                 },
                 timestamp: timestamp.get_time(),
@@ -457,7 +498,7 @@ impl PreparedImport {
                 ),
                 opening.timestamp,
                 period,
-                ActivityScope::Internal,
+                ActivityPosting::by_fund(ActivityScope::Internal),
                 None,
             )?;
         }
@@ -520,7 +561,11 @@ impl PreparedImport {
             } else {
                 ActivityScope::External
             };
-            builder.journal_transaction(journal, &balances, scope, None)?;
+            let activity = ActivityPosting {
+                scope,
+                activity_id: (kind == JournalKind::Deposit).then_some(builder.donation_activity_id),
+            };
+            builder.journal_transaction(journal, &balances, activity, None)?;
         }
 
         let mut report = ImportReport {
@@ -740,10 +785,14 @@ impl EventBuilder {
             self.push(
                 JournalDomainEvent::ReturnCreated {
                     return_id: ReturnId::new(),
+                    organization_id: self.organization_id,
                     journal_id: self.journal_id,
                     deposit_id,
                     instrument,
-                    sources: vec![ReturnSource::new(source_id, self.lines(&funds, -1)?)],
+                    sources: vec![ReturnSource::new(
+                        source_id,
+                        self.lines(&funds, -1, Some(self.donation_activity_id))?,
+                    )],
                     date: journal.date.date_naive(),
                     transaction_id,
                 },
@@ -752,7 +801,10 @@ impl EventBuilder {
             self.journal_transaction(
                 journal,
                 &posting,
-                ActivityScope::External,
+                ActivityPosting {
+                    scope: ActivityScope::External,
+                    activity_id: Some(self.donation_activity_id),
+                },
                 Some((transaction_id, &[(party, amount)])),
             )?;
         }
@@ -764,7 +816,7 @@ impl EventBuilder {
                 self.push(
                     JournalDomainEvent::PartyCreated {
                         party_id: party,
-                        journal_id: self.journal_id,
+                        organization_id: self.organization_id,
                         name: Name::try_new("bank fee".to_owned())?,
                     },
                     journal.date.get_time(),
@@ -789,7 +841,7 @@ impl EventBuilder {
         let transaction_id = TransactionId::new();
         let mut instruments = Vec::new();
         let mut sources = Vec::new();
-        let mut parties = Vec::new();
+        let mut parties = HashMap::<PartyId, i64>::new();
         let online = offering.offering_source == 5;
         let mut cash_envelopes = envelopes.iter().filter(|env| env.cash > 0 && !online);
         let single_cash = cash_envelopes.next().is_some() && cash_envelopes.next().is_none();
@@ -861,34 +913,41 @@ impl EventBuilder {
             sources.push(Source {
                 id: source_id,
                 from: envelope.party,
-                lines: self.lines(&envelope.funds, 1)?,
+                lines: self.lines(&envelope.funds, 1, Some(self.donation_activity_id))?,
                 claims,
             });
             if single_cash || non_cash > 0 {
                 self.returnable_funds
                     .insert((deposit_id, source_id), envelope.funds);
             }
-            parties.push((envelope.party, -amount));
+            let party_amount = parties.entry(envelope.party).or_default();
+            *party_amount = party_amount.checked_sub(amount).ok_or_else(|| {
+                JewelImportError::InvalidData("The total amount is too large to import".into())
+            })?;
         }
         let timestamp = journal.date.get_time();
         let journal_id = self.journal_id;
         for event in [
             JournalDomainEvent::DepositCreated {
+                organization_id: self.organization_id,
                 deposit_id,
                 journal_id,
             },
             JournalDomainEvent::DepositInstrumentsAdded {
                 deposit_id,
+                organization_id: self.organization_id,
                 journal_id,
                 instruments,
             },
             JournalDomainEvent::DepositSourcesAdded {
                 deposit_id,
+                organization_id: self.organization_id,
                 journal_id,
                 sources,
             },
             JournalDomainEvent::DepositSubmitted {
                 deposit_id,
+                organization_id: self.organization_id,
                 journal_id,
                 transaction_id,
                 account_id: self.accounts[&bank],
@@ -898,10 +957,15 @@ impl EventBuilder {
         ] {
             self.push(event, timestamp);
         }
+        let mut parties: Vec<_> = parties.into_iter().collect();
+        parties.sort_unstable_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
         self.journal_transaction(
             journal,
             balances,
-            ActivityScope::External,
+            ActivityPosting {
+                scope: ActivityScope::External,
+                activity_id: Some(self.donation_activity_id),
+            },
             Some((transaction_id, &parties)),
         )
     }
@@ -923,7 +987,7 @@ mod tests {
         let date = Utc::now();
         let mut data = JewelData {
             currency: JewelCurrency::USD,
-            accounts: [(1, "Bank"), (2, "Giving"), (3, "Expenses")]
+            accounts: [(1, "Bank"), (2, "Giving"), (3, "Expenses"), (4, "Outreach")]
                 .map(|(id, name)| {
                     (
                         id,
@@ -975,8 +1039,12 @@ mod tests {
             },
         };
         for (id, postings, vendor) in [
-            (1, vec![(1, 100.0), (2, 100.0)], None),
-            (2, vec![(1, -105.0), (2, -100.0), (3, -5.0)], None),
+            (1, vec![(1, 110.0), (2, 85.0), (4, 25.0)], None),
+            (
+                2,
+                vec![(1, -105.0), (2, -75.0), (3, -5.0), (4, -25.0)],
+                None,
+            ),
             (3, vec![(1, 20.0), (2, 20.0)], None),
             (4, vec![(1, -10.0), (3, -10.0)], Some(1)),
             (5, vec![(1, 10.0), (3, 10.0)], Some(1)),
@@ -1036,18 +1104,50 @@ mod tests {
                     check_reversed: id == 1,
                 }],
             );
+            let contributions = if id == 3 {
+                vec![(2, total)]
+            } else {
+                vec![(2, total * 0.75), (4, total * 0.25)]
+            };
             data.contributions.insert(
                 id,
-                vec![JewelContribution {
-                    contribution_id: id,
-                    envelope_id: id,
-                    account_id: 2,
-                    amount: total,
-                }],
+                contributions
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (account_id, amount))| JewelContribution {
+                        contribution_id: id * 10 + index as i64,
+                        envelope_id: id,
+                        account_id,
+                        amount,
+                    })
+                    .collect(),
             );
         }
 
-        let import = PreparedImport::new(data, JournalId::new()).expect("valid Jewel fixture");
+        // One donor used two envelopes in the same offering.
+        data.offerings.get_mut(&1).unwrap().offering_total += 10.0;
+        data.envelopes.get_mut(&1).unwrap().push(JewelEnvelope {
+            envelope_id: 10,
+            offering_id: 1,
+            name_id: 1,
+            cash_total: 0.0,
+            check_total: 10.0,
+            check_num: Some("35".into()),
+            check_reversed: false,
+        });
+        data.contributions.insert(
+            10,
+            vec![JewelContribution {
+                contribution_id: 100,
+                envelope_id: 10,
+                account_id: 2,
+                amount: 10.0,
+            }],
+        );
+
+        let org_id = OrganizationId::new();
+        let journal_id = JournalId::new();
+        let import = PreparedImport::new(data, org_id, journal_id).expect("valid Jewel fixture");
         assert_eq!(import.report.transactions, 6);
         assert_eq!(import.report.deposits, 1);
         assert_eq!(import.report.returns, 1);
@@ -1055,22 +1155,94 @@ mod tests {
         assert_eq!(import.report.cancellations, 1);
         assert_eq!(import.report.parties, 2);
 
+        let donation_activities: Vec<_> = import
+            .events
+            .iter()
+            .filter_map(|event| match &event.payload {
+                JournalDomainEvent::ActivityCreated {
+                    activity_id,
+                    activity_name,
+                    activity_kind: ActivityKind::Income,
+                    ..
+                } if activity_name.as_ref() == "donation" => Some(*activity_id),
+                _ => None,
+            })
+            .collect();
+        let [donation_activity_id] = donation_activities.as_slice() else {
+            panic!("expected one donation income activity");
+        };
+
+        let deposit_lines = import
+            .events
+            .iter()
+            .find_map(|event| match &event.payload {
+                JournalDomainEvent::DepositSourcesAdded { sources, .. } => Some(&sources[0].lines),
+                _ => None,
+            })
+            .expect("deposit source lines");
+        assert_eq!(deposit_lines.len(), 2);
+        assert_ne!(deposit_lines[0].fund, deposit_lines[1].fund);
+        assert!(
+            deposit_lines
+                .iter()
+                .all(|line| line.activity == *donation_activity_id)
+        );
+
+        let return_sources = import
+            .events
+            .iter()
+            .find_map(|event| match &event.payload {
+                JournalDomainEvent::ReturnCreated { sources, .. } => Some(sources),
+                _ => None,
+            })
+            .expect("return sources");
+        assert_eq!(
+            return_sources.as_slice(),
+            [ReturnSource::new(0, deposit_lines.clone())]
+        );
+
+        let donation_transactions: HashSet<_> = import
+            .events
+            .iter()
+            .filter_map(|event| match event.payload {
+                JournalDomainEvent::DepositSubmitted { transaction_id, .. }
+                | JournalDomainEvent::ReturnCreated { transaction_id, .. } => Some(transaction_id),
+                _ => None,
+            })
+            .collect();
         let mut bank_movements = BTreeMap::new();
         let mut fund_movements = BTreeMap::new();
         for event in import.events {
             let bytes = ProtoJournalDomainEvent::from(event.payload.clone()).encode_to_vec();
-            let message = ProtoJournalDomainEvent::decode(bytes.as_slice())
-                .expect("decode generated journal event");
-            let decoded =
-                JournalDomainEvent::try_from(message).expect("decode journal event fields");
+            let decoded = JournalDomainEvent::decode_payload(&bytes, org_id)
+                .expect("decode journal event fields");
+            assert_eq!(decoded.organization_id(), org_id);
+            let expected_journal_id = match decoded.stream_type() {
+                crate::journal::service::StreamType::Account
+                | crate::journal::service::StreamType::Activity
+                | crate::journal::service::StreamType::Fund
+                | crate::journal::service::StreamType::Party => None,
+                _ => Some(journal_id),
+            };
+            assert_eq!(decoded.journal_id(), expected_journal_id);
             assert_eq!(decoded, event.payload);
 
             if let JournalDomainEvent::TransactionCreated {
+                transaction_id,
                 entries,
                 memo: Some(memo),
                 ..
             } = event.payload
             {
+                if memo.as_ref() == "1" {
+                    let party_entries: Vec<_> = entries
+                        .iter()
+                        .filter(|entry| matches!(entry.entry_kind, EntryKind::Party { .. }))
+                        .collect();
+                    assert_eq!(party_entries.len(), 1);
+                    assert_eq!(party_entries[0].amount, 11000);
+                    assert_eq!(party_entries[0].entry_side, EntrySide::Debit);
+                }
                 for entry in entries.iter() {
                     let amount = i64::try_from(entry.amount).expect("fixture amount");
                     let projected = if entry.entry_side == EntrySide::Credit {
@@ -1083,7 +1255,10 @@ mod tests {
                         EntryKind::Account { .. } => {
                             *bank_movements.entry(key).or_default() += projected
                         }
-                        EntryKind::Activity { .. } => {
+                        EntryKind::Activity { activity_id, .. } => {
+                            let is_donation =
+                                key == "3" || donation_transactions.contains(&transaction_id);
+                            assert_eq!(activity_id == *donation_activity_id, is_donation);
                             *fund_movements.entry(key).or_default() += projected
                         }
                         EntryKind::Party { .. } => {}
@@ -1094,7 +1269,7 @@ mod tests {
         assert_eq!(
             bank_movements,
             BTreeMap::from([
-                ("1".into(), 10000),
+                ("1".into(), 11000),
                 ("2".into(), -10500),
                 ("3".into(), 2000),
                 ("4".into(), -1000),

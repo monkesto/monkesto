@@ -12,10 +12,8 @@ pub mod instrument;
 pub mod jewel;
 pub mod layout;
 mod line;
-pub mod member;
 mod party;
 mod payment;
-pub mod person;
 mod projection;
 mod r#return;
 pub mod service;
@@ -35,74 +33,69 @@ id!(JournalId, Ident::new16());
 
 pub fn router() -> Router<crate::StateType> {
     Router::new()
-        .route("/journal", get(views::journal_list))
-        .route("/createjournal", post(commands::create_journal))
-        .route("/journal/{id}", get(views::journal_detail))
-        .route("/journal/{id}/fund", get(fund::views::fund_list_page))
+        .route("/journal/{org_id}", get(views::journal_list))
         .route(
-            "/journal/{id}/createfund",
+            "/journal/{org_id}/createjournal",
+            post(commands::create_journal),
+        )
+        .route("/journal/{org_id}/{journal_id}", get(views::journal_detail))
+        .route("/journal/{org_id}/fund", get(fund::views::fund_list_page))
+        .route(
+            "/journal/{org_id}/createfund",
             post(fund::commands::create_fund),
         )
         .route(
-            "/journal/{id}/activity",
+            "/journal/{org_id}/activity",
             get(activity::views::activity_list_page),
         )
         .route(
-            "/journal/{id}/createactivity",
+            "/journal/{org_id}/createactivity",
             post(activity::commands::create_activity),
         )
-        .route("/journal/{id}/file", get(file::views::file_list_page))
         .route(
-            "/journal/{id}/file/upload",
+            "/journal/{org_id}/{journal_id}/file",
+            get(file::views::file_list_page),
+        )
+        .route(
+            "/journal/{org_id}/{journal_id}/file/upload",
             post(file::commands::upload_file),
         )
         .route(
-            "/journal/{id}/file/localupload",
+            "/journal/{org_id}/{journal_id}/file/localupload",
             put(file::commands::localstore_file_handler)
                 .layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
         )
         .route(
-            "/journal/{id}/file/recordupload",
+            "/journal/{org_id}/{journal_id}/file/recordupload",
             post(file::commands::record_file_upload),
         )
         .route(
-            "/journal/{id}/file/{file_id}",
+            "/journal/{org_id}/{journal_id}/file/{file_id}",
             get(file::views::download_file),
         )
-        .route("/journal/{id}/file/{file_id}/jewel", get(jewel::view_db))
         .route(
-            "/journal/{id}/file/{file_id}/import_jewel",
+            "/journal/{org_id}/{journal_id}/file/{file_id}/jewel",
+            get(jewel::view_db),
+        )
+        .route(
+            "/journal/{org_id}/{journal_id}/file/{file_id}/import_jewel",
             get(jewel::views::import_jewel_page),
         )
         .route(
-            "/journal/{id}/file/{file_id}/import_jewel/start",
+            "/journal/{org_id}/{journal_id}/file/{file_id}/import_jewel/start",
             post(jewel::commands::start_import),
         )
         .route(
-            "/journal/{id}/file/{file_id}/import_jewel/status",
+            "/journal/{org_id}/{journal_id}/file/{file_id}/import_jewel/status",
             get(jewel::commands::import_status),
         )
         .route(
-            "/journal/{id}/file/{file_id}/import_jewel/confirm",
+            "/journal/{org_id}/{journal_id}/file/{file_id}/import_jewel/confirm",
             post(jewel::commands::confirm_import),
         )
         .route(
-            "/journal/{journal_id}/file/{file_id}/delete",
+            "/journal/{org_id}/{journal_id}/file/{file_id}/delete",
             post(delete_file),
-        )
-        .route("/journal/{id}/person", get(person::people_list_page))
-        .route("/journal/{id}/invite", post(commands::invite_member))
-        .route(
-            "/journal/{id}/person/{person_id}",
-            get(person::person_detail_page),
-        )
-        .route(
-            "/journal/{id}/person/{person_id}/update",
-            post(commands::update_permissions),
-        )
-        .route(
-            "/journal/{id}/person/{person_id}/remove",
-            post(commands::remove_member),
         )
         .route_layer(login_required!(crate::BackendType, login_url = "/signin"))
 }
@@ -120,6 +113,7 @@ use crate::journal::service::stream_lock::{
 };
 use crate::journal::service::{EventId, EventType, JournalService, StreamType};
 use crate::name::Name;
+use crate::organization::OrganizationId;
 use crate::time::Timestamp;
 use axum::extract::DefaultBodyLimit;
 use bitflags::bitflags;
@@ -139,20 +133,11 @@ bitflags! {
     #[derive(Hash, Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Permissions: i32 {
         const READ = 1 << 0;
-        const ADD_ACCOUNT = 1 << 1;
-        const CREATE_ACTIVITY = 1 << 2;
-        const CREATE_FUND = 1 << 3;
+        const CREATE = 1 << 1;
+        const UPDATE = 1 << 2;
+        const DELETE = 1 << 3;
         const UPLOAD_FILE = 1 << 4;
-        const APPEND_TRANSACTION = 1 << 5;
-        const INVITE = 1 << 6;
-        const OWNER = 1 << 7;
-        const ADD_DONOR = 1 << 8;
-        const ADD_DONATION = 1 << 9;
-        const CREATE_PARTY = 1 << 10;
-        const CREATE_DEPOSIT = 1 << 11;
-        const CREATE_PAYMENT = 1 << 12;
-        const CREATE_RETURN = 1 << 13;
-        const CREATE_CANCELLATION = 1 << 14;
+        const ADMIN = 1 << 5;
     }
 }
 
@@ -192,64 +177,67 @@ impl Display for PermissionDecodeError {
 }
 
 pub struct JournalState {
-    pub id: JournalId,
-    pub owner_id: UserId,
+    pub journal_id: JournalId,
     pub name: Name,
 }
 
 impl JournalService {
     pub async fn create_journal(
         &self,
+        org_id: OrganizationId,
         journal_id: JournalId,
         owner: UserId,
         name: Name,
         authority: Authority,
         timestamp: Timestamp,
     ) -> JournalResult<EventId> {
+        self.validate_permissions(org_id, authority, Permissions::CREATE)
+            .await?;
         let mut tx = self.pool.begin().await?;
 
-        append_creation_event_in_tx(
+        let mut event_id = append_creation_event_in_tx(
             &mut tx,
             JournalDomainEvent::JournalCreated {
+                organization_id: org_id,
                 journal_id,
                 owner,
                 name,
             },
-            Some(owner),
             authority,
             timestamp,
             None,
         )
         .await?;
 
-        // seed the general fund and anonymous donor upon journal creation
-        append_creation_event_in_tx(
-            &mut tx,
+        // The journal append serializes writers in this organization until commit.
+        // Provision the shared defaults once, including when journals are created concurrently.
+        for payload in [
             JournalDomainEvent::FundCreated {
+                organization_id: org_id,
                 fund_id: FundId::from_str("gfund")?,
-                journal_id,
                 fund_name: Name::try_new("General".to_string())?,
             },
-            None,
-            authority,
-            timestamp,
-            None,
-        )
-        .await?;
-
-        let event_id = append_creation_event_in_tx(
-            &mut tx,
             JournalDomainEvent::PartyCreated {
+                organization_id: org_id,
                 party_id: PartyId::from_str("annon")?,
-                journal_id,
                 name: Name::try_new("Anonymous".to_string())?,
             },
-            None,
-            authority,
-            timestamp,
-            None,
-        )
-        .await?;
+        ] {
+            let stream_exists = sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT FROM journal_events
+                 WHERE organization_id = $1 AND stream_type = $2 AND stream_id = $3) as "exists!" "#,
+                org_id as OrganizationId,
+                payload.stream_type() as i16,
+                payload.stream_id() as Ident
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            if !stream_exists {
+                event_id =
+                    append_creation_event_in_tx(&mut tx, payload, authority, timestamp, None)
+                        .await?;
+            }
+        }
 
         tx.commit().await?;
         Ok(event_id)
@@ -258,15 +246,19 @@ impl JournalService {
     #[expect(unused)]
     pub async fn delete_journal(
         &self,
+        org_id: OrganizationId,
         journal_id: JournalId,
         authority: Authority,
         timestamp: Timestamp,
     ) -> JournalResult<EventId> {
+        self.validate_permissions(org_id, authority, Permissions::DELETE)
+            .await?;
         let mut tx = self.pool.begin().await?;
 
         let stream_handle = service::stream_lock::get_stream_handle(
             &mut tx,
-            journal_id,
+            org_id,
+            Some(journal_id),
             journal_id,
             StreamType::Journal,
         )
@@ -275,8 +267,10 @@ impl JournalService {
         let event_id = append_modification_event_in_tx(
             &mut tx,
             stream_handle,
-            JournalDomainEvent::JournalDeleted { journal_id },
-            None,
+            JournalDomainEvent::JournalDeleted {
+                organization_id: org_id,
+                journal_id,
+            },
             authority,
             timestamp,
             None,
@@ -289,79 +283,64 @@ impl JournalService {
 
     pub async fn get_journal(
         &self,
+        org_id: OrganizationId,
         journal_id: JournalId,
         authority: Authority,
     ) -> JournalResult<(JournalState, Authority, Timestamp)> {
-        if !self
-            .get_effective_permissions(journal_id, authority)
-            .await?
-            .contains(Permissions::READ)
-        {
-            return Err(InvalidJournal(journal_id));
-        }
-
-        let journal = sqlx::query!(
-            r#"
-            SELECT j.id as "id: JournalId", j.owner_id as "owner_id: UserId", j.name as "name: Name", e.authority as "authority: Authority", e.timestamp as "timestamp: Timestamp", e.display_timestamp as "display_timestamp: Timestamp"
-            FROM journals j
-            INNER JOIN journal_events e
-                ON e.journal_id = $1 AND e.stream_type = $2 AND e.event_type = $3
-            WHERE j.id = $1
-            "#,
-            journal_id as JournalId,
-            StreamType::Journal as i16,
-            EventType::JournalCreated as i16
-        )
-            .fetch_optional(&self.pool)
+        let mut journals = self
+            .read_journals(org_id, Some(journal_id), authority)
             .await?;
-
-        if let Some(journal) = journal {
-            let timestamp = journal.display_timestamp.unwrap_or(journal.timestamp);
-
-            Ok((
-                JournalState {
-                    id: journal.id,
-                    owner_id: journal.owner_id,
-                    name: journal.name,
-                },
-                journal.authority,
-                timestamp,
-            ))
-        } else {
-            Err(InvalidJournal(journal_id))
-        }
+        journals.pop().ok_or(InvalidJournal(journal_id))
     }
 
     pub async fn list_accessible_journals(
         &self,
-        user: UserId,
+        org_id: OrganizationId,
+        authority: Authority,
     ) -> JournalResult<Vec<(JournalState, Authority, Timestamp)>> {
+        self.read_journals(org_id, None, authority).await
+    }
+
+    async fn read_journals(
+        &self,
+        org_id: OrganizationId,
+        journal_id: Option<JournalId>,
+        authority: Authority,
+    ) -> JournalResult<Vec<(JournalState, Authority, Timestamp)>> {
+        self.validate_permissions(org_id, authority, Permissions::READ)
+            .await?;
+
         let journals = sqlx::query!(
             r#"
-            SELECT j.id as "id: JournalId", j.owner_id as "owner_id: UserId", j.name as "name: Name", e.authority as "authority: Authority", e.timestamp as "timestamp: Timestamp", e.display_timestamp as "display_timestamp: Timestamp"
+            SELECT j.id as "journal_id: JournalId",
+                   j.name as "name: Name", e.authority as "authority: Authority",
+                   e.timestamp as "timestamp: Timestamp", e.display_timestamp as "display_timestamp: Timestamp"
             FROM journals j
             INNER JOIN journal_events e
-                ON e.journal_id = j.id AND e.stream_type = $1 AND e.event_type = $2
-            LEFT JOIN journal_members jm ON jm.journal_id = j.id AND (jm.permissions & $3) = $3
-            WHERE j.owner_id = $4 OR jm.user_id = $4
+                ON e.organization_id = j.organization_id AND e.journal_id = j.id
+                AND e.stream_type = $3 AND e.event_type = $4
+            WHERE j.organization_id = $1 AND ($2::text IS NULL OR j.id = $2)
             "#,
+            org_id as OrganizationId,
+            journal_id as Option<JournalId>,
             StreamType::Journal as i16,
             EventType::JournalCreated as i16,
-            Permissions::READ.bits(),
-            user as UserId)
-            .fetch_all(&self.pool)
-            .await?.into_iter().map(
-            |j| {
-                let timestamp = j.display_timestamp.unwrap_or(j.timestamp);
+        )
+        .fetch_all(&self.pool)
+        .await?;
 
-                (JournalState {
-                    id: j.id,
-                    owner_id: j.owner_id,
-                    name: j.name,
-                }, j.authority, timestamp)
-            }
-        ).collect();
-
-        Ok(journals)
+        Ok(journals
+            .into_iter()
+            .map(|journal| {
+                (
+                    JournalState {
+                        journal_id: journal.journal_id,
+                        name: journal.name,
+                    },
+                    journal.authority,
+                    journal.display_timestamp.unwrap_or(journal.timestamp),
+                )
+            })
+            .collect())
     }
 }

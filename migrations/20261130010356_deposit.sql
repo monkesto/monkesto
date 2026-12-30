@@ -1,15 +1,17 @@
 CREATE TABLE deposit_stream (
-    journal_id TEXT NOT NULL REFERENCES journal_stream(journal_id),
-    deposit_id TEXT NOT NULL,
+    organization_id TEXT,
+    journal_id TEXT,
+    deposit_id TEXT,
     version BIGINT NOT NULL,
     valid bool NOT NULL,
-    PRIMARY KEY (journal_id, deposit_id)
+    PRIMARY KEY (organization_id, journal_id, deposit_id)
 );
 
 CREATE TABLE return_stream (
-    journal_id TEXT NOT NULL REFERENCES journal_stream(journal_id),
-    return_id TEXT NOT NULL,
+    organization_id TEXT,
+    journal_id TEXT,
+    return_id TEXT,
     version BIGINT NOT NULL,
     valid bool NOT NULL,
-    PRIMARY KEY (journal_id, return_id)
+    PRIMARY KEY (organization_id, journal_id, return_id)
 );

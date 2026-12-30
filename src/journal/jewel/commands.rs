@@ -6,6 +6,7 @@ use crate::authority::{Actor, Authority};
 use crate::journal::JournalId;
 use crate::journal::error::JournalError;
 use crate::journal::file::FileId;
+use crate::organization::OrganizationId;
 use crate::{BackendType, StateType};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -22,19 +23,20 @@ fn status_response(status: ImportStatus) -> Response {
 pub async fn start_import(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path((journal_id, file_id)): Path<(String, String)>,
+    Path((org_id, journal_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Response, JournalError> {
     let user = get_user(session)?;
     let authority = Authority::Direct(Actor::User(user.id));
+    let org_id = OrganizationId::from_str(&org_id)?;
     let journal_id = JournalId::from_str(&journal_id)?;
     let file_id = FileId::from_str(&file_id)?;
     let service = state.journal_service;
-    service
-        .authorize_jewel_import(journal_id, file_id, authority)
+    let file = service
+        .authorize_jewel_import(org_id, journal_id, file_id, authority)
         .await?;
-    let receipt = service.jewel_import_receipt(journal_id, file_id).await?;
+    let receipt = service.jewel_import_receipt(&file).await?;
     let mut jobs = service.jewel_imports.lock().await;
-    if let Some(job) = jobs.get(&journal_id) {
+    if let Some(job) = jobs.get(&(org_id, journal_id)) {
         let status = job.status.borrow().clone();
         if job.file_id == file_id && status.phase != ImportPhase::Failed {
             return Ok(status_response(status));
@@ -60,7 +62,7 @@ pub async fn start_import(
         report: None,
     });
     jobs.insert(
-        journal_id,
+        (org_id, journal_id),
         ImportJob {
             file_id,
             status: status.clone(),
@@ -72,16 +74,16 @@ pub async fn start_import(
     if let Some(receipt) = receipt {
         supervise(status.clone(), async move {
             service
-                .track_jewel_projection(journal_id, receipt, status)
+                .track_jewel_projection(org_id, receipt, status)
                 .await
         });
     } else {
         supervise(status.clone(), async move {
             let data = service
-                .get_jewel_db(journal_id, file_id, authority, 0, 0)
+                .get_jewel_db(org_id, journal_id, file_id, authority, 0, 0)
                 .await?;
             let prepared =
-                tokio::task::spawn_blocking(move || PreparedImport::new(data, journal_id))
+                tokio::task::spawn_blocking(move || PreparedImport::new(data, org_id, journal_id))
                     .await
                     .map_err(|_| {
                         JewelImportError::InvalidData("Could not analyze the Jewel database".into())
@@ -89,7 +91,7 @@ pub async fn start_import(
             let report = prepared.report.clone();
             let mut jobs = service.jewel_imports.lock().await;
             let job = jobs
-                .get_mut(&journal_id)
+                .get_mut(&(org_id, journal_id))
                 .filter(|job| job.file_id == file_id)
                 .ok_or_else(|| {
                     JewelImportError::InvalidData("This import has been replaced".into())
@@ -111,19 +113,20 @@ pub async fn start_import(
 pub async fn import_status(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path((journal_id, file_id)): Path<(String, String)>,
+    Path((org_id, journal_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Response, JournalError> {
     let user = get_user(session)?;
     let authority = Authority::Direct(Actor::User(user.id));
+    let org_id = OrganizationId::from_str(&org_id)?;
     let journal_id = JournalId::from_str(&journal_id)?;
     let file_id = FileId::from_str(&file_id)?;
     state
         .journal_service
-        .authorize_jewel_import(journal_id, file_id, authority)
+        .authorize_jewel_import(org_id, journal_id, file_id, authority)
         .await?;
     let jobs = state.journal_service.jewel_imports.lock().await;
     let job = jobs
-        .get(&journal_id)
+        .get(&(org_id, journal_id))
         .filter(|job| job.file_id == file_id)
         .ok_or_else(|| {
             JewelImportError::InvalidData(
@@ -136,19 +139,20 @@ pub async fn import_status(
 pub async fn confirm_import(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path((journal_id, file_id)): Path<(String, String)>,
+    Path((org_id, journal_id, file_id)): Path<(String, String, String)>,
 ) -> Result<Response, JournalError> {
     let user = get_user(session)?;
     let authority = Authority::Direct(Actor::User(user.id));
+    let org_id = OrganizationId::from_str(&org_id)?;
     let journal_id = JournalId::from_str(&journal_id)?;
     let file_id = FileId::from_str(&file_id)?;
     let service = state.journal_service;
     service
-        .authorize_jewel_import(journal_id, file_id, authority)
+        .authorize_jewel_import(org_id, journal_id, file_id, authority)
         .await?;
     let mut jobs = service.jewel_imports.lock().await;
     let job = jobs
-        .get_mut(&journal_id)
+        .get_mut(&(org_id, journal_id))
         .filter(|job| job.file_id == file_id)
         .ok_or_else(|| {
             JewelImportError::InvalidData("Reload the import page before continuing".into())
@@ -173,10 +177,17 @@ pub async fn confirm_import(
     drop(jobs);
     supervise(status.clone(), async move {
         let receipt = service
-            .import_jewel_database(journal_id, file_id, prepared.events, authority, &status)
+            .import_jewel_database(
+                org_id,
+                journal_id,
+                file_id,
+                prepared.events,
+                authority,
+                &status,
+            )
             .await?;
         service
-            .track_jewel_projection(journal_id, receipt, status)
+            .track_jewel_projection(org_id, receipt, status)
             .await
     });
     Ok(status_response(initial_status))

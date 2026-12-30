@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT user_id as \"user_id: UserId\", id as \"id: PasskeyId\", passkey as \"passkey: CorePasskey\" FROM authn.passkeys WHERE credential_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id: UserId",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "id: PasskeyId",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "passkey: CorePasskey",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4a168200ccafd52d4fb014c2f3ecf22288e1ee027c11cc23819b30210f036112"
+}

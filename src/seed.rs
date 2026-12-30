@@ -2,13 +2,17 @@ use crate::AppState;
 use crate::authn::UserId;
 use crate::authn::user::{DEV_USERS, UserError};
 use crate::authority::{Actor, Authority};
+use crate::email::Email;
+use crate::journal::JournalId;
 use crate::journal::account::{AccountId, AccountType};
 use crate::journal::error::{JournalError, JournalResult};
 use crate::journal::transaction::entry::{EntryKind, EntrySide, TransactionEntries};
 use crate::journal::transaction::memo::Memo;
 use crate::journal::transaction::{FinancialPeriod, TransactionEntry, TransactionId};
-use crate::journal::{JournalId, Permissions};
 use crate::name::Name;
+use crate::organization::{
+    InviteId, MembershipRole, MembershipRoles, OrganizationError, OrganizationId,
+};
 use crate::time::{IncrementalTimeProvider, TimeProvider};
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -39,6 +43,8 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
         }
     }
 
+    state.authn_service.wait_for(latest_user_event).await;
+
     let pacioli_id = UserId::from_str("zk8m3p5q7r2n4v6x")?;
     let wedgwood_id = UserId::from_str("yj7l2o4p6q8s0u1w")?;
 
@@ -53,6 +59,68 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
     let expenses_id = AccountId::from_str("ac5expense")?;
 
     let mut latest_journal_events = HashMap::new();
+
+    let org_id = OrganizationId::from_str("testorg123")?;
+    let pacioli_invite = InviteId::from_str("pacioliinv")?;
+
+    let organizations = &state.organization_service;
+    match organizations
+        .create_organization(
+            org_id,
+            pacioli_invite,
+            Email::try_new("pacioli@monkesto.com")?,
+            Name::try_new("dev organization".to_string())?,
+            pacioli_authority,
+            time_provider.get_time(),
+            &state.hmac_key,
+        )
+        .await
+    {
+        Ok(event_id) => organizations.wait_for(event_id).await,
+        Err(OrganizationError::OrganizationIdConflict(_)) => {}
+        Err(e) => return Err(e.into()),
+    }
+
+    if organizations
+        .membership(org_id, pacioli_id)
+        .await?
+        .is_none()
+    {
+        organizations
+            .accept_invite(org_id, pacioli_invite, pacioli_id, time_provider.get_time())
+            .await?;
+    }
+
+    if organizations
+        .membership(org_id, wedgwood_id)
+        .await?
+        .is_none()
+    {
+        let wedgwood_invite = InviteId::from_str("wedginvite")?;
+        match organizations
+            .invite_user(
+                &state.hmac_key,
+                org_id,
+                wedgwood_invite,
+                Email::try_new("wedgwood@monkesto.com")?,
+                MembershipRoles::from([MembershipRole::Member]),
+                pacioli_authority,
+                time_provider.get_time(),
+            )
+            .await
+        {
+            Ok(_) | Err(OrganizationError::InviteIdConflict(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+        organizations
+            .accept_invite(
+                org_id,
+                wedgwood_invite,
+                wedgwood_id,
+                time_provider.get_time(),
+            )
+            .await?;
+    }
 
     let journals = [
         (
@@ -73,6 +141,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
         match state
             .journal_service
             .create_journal(
+                org_id,
                 id,
                 pacioli_id,
                 name,
@@ -88,27 +157,6 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
             Err(JournalError::IdCollision(_)) => {}
             Err(e) => return Err(e),
         }
-    }
-
-    match state
-        .journal_service
-        .add_member(
-            maple_ridge_academy_id,
-            wedgwood_id,
-            Permissions::READ
-                | Permissions::ADD_ACCOUNT
-                | Permissions::UPLOAD_FILE
-                | Permissions::APPEND_TRANSACTION,
-            pacioli_authority,
-            time_provider.get_time(),
-        )
-        .await
-    {
-        Ok(ev_id) => {
-            latest_journal_events.insert(maple_ridge_academy_id, ev_id);
-        }
-        Err(JournalError::UserAlreadyHasAccess(_)) => {}
-        Err(e) => return Err(e),
     }
 
     let accounts = [
@@ -143,8 +191,8 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
         match state
             .journal_service
             .create_account(
+                org_id,
                 id,
-                maple_ridge_academy_id,
                 name,
                 account_type,
                 pacioli_authority,
@@ -280,8 +328,9 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
         match state
             .journal_service
             .create_transaction(
-                id,
+                org_id,
                 maple_ridge_academy_id,
+                id,
                 TransactionEntries(entries),
                 period,
                 Some(memo),
@@ -298,8 +347,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
         }
     }
 
-    // wait for the projections to update
-    state.authn_service.wait_for(latest_user_event).await;
+    // Wait for the journal projections to update.
     for event_id in latest_journal_events.into_values() {
         state.journal_service.wait_for(event_id).await;
     }

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            CREATE TABLE IF NOT EXISTS authn.users (\n                id TEXT PRIMARY KEY,\n                email TEXT NOT NULL,\n                webauthn_uuid UUID NOT NULL\n            )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "9a777a583e219eb9297072d1f17e90c8d0c8132ebcfc2ba42198225664c9a4b9"
+}

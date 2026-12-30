@@ -55,6 +55,7 @@ use crate::authz::{AuthzEventStore, AuthzService, RoleIndex};
 use crate::expense::store::ExpenseEventStore;
 use crate::file::FileService;
 use crate::journal::service::JournalService;
+use crate::object_store::ObjectStore;
 use crate::organization::{OrganizationEventStore, OrganizationService};
 use axum::Router;
 use axum::extract::FromRef;
@@ -234,15 +235,6 @@ async fn run() {
         auth_service.clone(),
     ));
 
-    let journal_pool = PgPoolOptions::new()
-        .connect(&database_url)
-        .await
-        .expect("failed to create a journal pool");
-
-    let journal_service = JournalService::try_new(journal_pool.clone())
-        .await
-        .expect("failed to create journal service");
-
     // Disintegrate uses unqualified object names and cannot target a schema directly, so
     // authz needs a schema-scoped pool. Ideally, the backend would qualify its objects with
     // a configured schema, allowing isolated event stores to share a pool.
@@ -269,11 +261,16 @@ async fn run() {
 
     let authz_service = AuthzService::new(authz_event_store, role_index);
 
-    let file_service =
-        FileService::new(public_pool.clone(), journal_service.object_store().clone());
+    let object_store = ObjectStore::new().await;
+    let file_service = FileService::new(public_pool.clone(), object_store.clone());
     let expense_store = expense::store::open(&public_pool)
         .await
         .expect("failed to create the expense event store");
+
+    sqlx::migrate!("./migrations")
+        .run(&public_pool)
+        .await
+        .expect("failed to migrate the database");
 
     let organization_pool = PgPoolOptions::new()
         .after_connect(|connection, _| {
@@ -298,6 +295,19 @@ async fn run() {
     )
     .await
     .expect("failed to create organization service");
+
+    let journal_pool = PgPoolOptions::new()
+        .connect(&database_url)
+        .await
+        .expect("failed to create a journal pool");
+
+    let journal_service = JournalService::try_new(
+        journal_pool.clone(),
+        organization_service.clone(),
+        object_store,
+    )
+    .await
+    .expect("failed to create journal service");
 
     let state = AppState::new(
         auth_service.clone(),

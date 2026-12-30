@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE authz.authz_role SET latest_event_id = GREATEST(latest_event_id, $1) WHERE id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bc5305825cb1112fb5ea1831e009eed940bd1438b1122d9aaec8c9813a9a4087"
+}

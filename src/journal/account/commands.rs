@@ -2,10 +2,10 @@ use crate::BackendType;
 use crate::StateType;
 use crate::authn::get_user;
 use crate::authority::{Actor, Authority};
-use crate::journal::JournalId;
 use crate::journal::account::{AccountId, AccountType};
 use crate::journal::error::JournalError;
 use crate::name::Name;
+use crate::organization::OrganizationId;
 use crate::time::{DefaultTimeProvider, TimeProvider};
 use axum::extract::Path;
 use axum::extract::State;
@@ -24,10 +24,10 @@ pub struct CreateAccountForm {
 pub async fn create_account(
     State(state): State<StateType>,
     session: AuthSession<BackendType>,
-    Path(id): Path<String>,
+    Path(org_id): Path<String>,
     Form(form): Form<CreateAccountForm>,
 ) -> Result<Redirect, JournalError> {
-    let journal_id = JournalId::from_str(&id)?;
+    let org_id = OrganizationId::from_str(&org_id)?;
 
     let user = get_user(session)?;
 
@@ -37,8 +37,8 @@ pub async fn create_account(
     let event_id = state
         .journal_service
         .create_account(
+            org_id,
             AccountId::new(),
-            journal_id,
             name,
             account_type,
             Authority::Direct(Actor::User(user.id)),
@@ -48,5 +48,5 @@ pub async fn create_account(
 
     state.journal_service.wait_for(event_id).await;
 
-    Ok(Redirect::to(&format!("/journal/{}/account", id)))
+    Ok(Redirect::to(&format!("/journal/{org_id}/account")))
 }

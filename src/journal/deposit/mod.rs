@@ -21,6 +21,7 @@ use crate::journal::transaction::{
     EntryKind, EntrySide, FinancialPeriod, TransactionEntry, TransactionId,
 };
 use crate::journal::{Date, JournalId, Permissions};
+use crate::organization::OrganizationId;
 use crate::proto::DecodeError;
 use crate::proto::journal::deposit::deposit::{ProtoClaim, ProtoSource};
 use crate::time::Timestamp;
@@ -38,7 +39,7 @@ pub type ClaimId = i64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Deposit {
-    pub id: DepositId,
+    pub deposit_id: DepositId,
     pub date: Date,
     pub account: AccountId,
     pub instruments: HashMap<InstrumentId, Instrument>,
@@ -53,7 +54,7 @@ impl Deposit {
     /// event is a `DepositCreated` event
     pub fn from_events(events: Vec<JournalDomainEvent>) -> JournalResult<Self> {
         let mut deposit = Deposit {
-            id: Default::default(),
+            deposit_id: Default::default(),
             date: Default::default(),
             account: Default::default(),
             instruments: Default::default(),
@@ -64,7 +65,7 @@ impl Deposit {
         for event in events {
             match event {
                 JournalDomainEvent::DepositCreated { deposit_id, .. } => {
-                    deposit.id = deposit_id;
+                    deposit.deposit_id = deposit_id;
                 }
                 JournalDomainEvent::DepositInstrumentsAdded { instruments, .. } => {
                     for instrument in instruments {
@@ -120,19 +121,36 @@ impl Deposit {
     }
 
     pub async fn get_from_events(
-        id: DepositId,
+        org_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         tx: &mut Transaction<'_, Postgres>,
     ) -> JournalResult<Self> {
-        let deposit_events = sqlx::query_scalar!(
-            r#"SELECT payload as "payload: JournalDomainEvent" FROM journal_events WHERE journal_id = $1 AND stream_id = $2 AND stream_type = $3"#,
-            journal_id as JournalId,
-            id as DepositId,
-            StreamType::Deposit as i16
-        ).fetch_all(&mut **tx)
-            .await?;
+        Self::from_events(Self::load_events(org_id, journal_id, deposit_id, tx).await?)
+    }
 
-        Self::from_events(deposit_events)
+    pub(super) async fn load_events(
+        org_id: OrganizationId,
+        journal_id: JournalId,
+        deposit_id: DepositId,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> JournalResult<Vec<JournalDomainEvent>> {
+        let payloads = sqlx::query_scalar!(
+            "SELECT payload FROM journal_events
+             WHERE organization_id = $1 AND journal_id = $2 AND stream_id = $3 AND stream_type = $4
+             ORDER BY event_id",
+            org_id as OrganizationId,
+            journal_id as JournalId,
+            deposit_id as DepositId,
+            StreamType::Deposit as i16,
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+
+        payloads
+            .into_iter()
+            .map(|payload| Ok(JournalDomainEvent::decode_payload(&payload, org_id)?))
+            .collect()
     }
 }
 
@@ -265,23 +283,32 @@ impl JournalService {
     #[expect(unused)]
     pub async fn create_deposit(
         &self,
-        id: DepositId,
+        org_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         authority: Authority,
         timestamp: Timestamp,
     ) -> Result<EventId, JournalError> {
         let mut tx = self.pool.begin().await?;
 
-        self.check_permissions_in_tx(&mut tx, journal_id, authority, Permissions::CREATE_DEPOSIT)
+        self.validate_permissions(org_id, authority, Permissions::CREATE)
             .await?;
+        assert_stream_exists(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            journal_id,
+            StreamType::Journal,
+        )
+        .await?;
 
         let event_id = append_creation_event_in_tx(
             &mut tx,
             JournalDomainEvent::DepositCreated {
-                deposit_id: id,
+                organization_id: org_id,
+                deposit_id,
                 journal_id,
             },
-            None,
             authority,
             timestamp,
             None,
@@ -296,21 +323,36 @@ impl JournalService {
     #[expect(unused)]
     pub async fn add_deposit_instruments(
         &self,
-        id: DepositId,
+        org_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         instruments: Vec<Instrument>,
         authority: Authority,
         timestamp: Timestamp,
     ) -> JournalResult<EventId> {
         let mut tx = self.pool.begin().await?;
 
-        self.check_permissions_in_tx(&mut tx, journal_id, authority, Permissions::CREATE_DEPOSIT)
+        self.validate_permissions(org_id, authority, Permissions::UPDATE)
             .await?;
+        assert_stream_exists(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            journal_id,
+            StreamType::Journal,
+        )
+        .await?;
 
-        let deposit_stream =
-            get_stream_handle(&mut tx, journal_id, id, StreamType::Deposit).await?;
+        let deposit_stream = get_stream_handle(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            deposit_id,
+            StreamType::Deposit,
+        )
+        .await?;
 
-        let mut deposit = Deposit::get_from_events(id, journal_id, &mut tx).await?;
+        let mut deposit = Deposit::get_from_events(org_id, journal_id, deposit_id, &mut tx).await?;
 
         // additional instruments should not have conflicting ids with existing instruments
         // instrument modification is a separate events
@@ -328,11 +370,11 @@ impl JournalService {
             &mut tx,
             deposit_stream,
             JournalDomainEvent::DepositInstrumentsAdded {
-                deposit_id: id,
+                organization_id: org_id,
+                deposit_id,
                 journal_id,
                 instruments,
             },
-            None,
             authority,
             timestamp,
             None,
@@ -347,21 +389,36 @@ impl JournalService {
     #[expect(unused)]
     pub async fn add_deposit_sources(
         &self,
-        id: DepositId,
+        org_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         sources: Vec<Source>,
         authority: Authority,
         timestamp: Timestamp,
     ) -> JournalResult<EventId> {
         let mut tx = self.pool.begin().await?;
 
-        self.check_permissions_in_tx(&mut tx, journal_id, authority, Permissions::CREATE_DEPOSIT)
+        self.validate_permissions(org_id, authority, Permissions::UPDATE)
             .await?;
+        assert_stream_exists(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            journal_id,
+            StreamType::Journal,
+        )
+        .await?;
 
-        let deposit_stream =
-            get_stream_handle(&mut tx, journal_id, id, StreamType::Deposit).await?;
+        let deposit_stream = get_stream_handle(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            deposit_id,
+            StreamType::Deposit,
+        )
+        .await?;
 
-        let deposit = Deposit::get_from_events(id, journal_id, &mut tx).await?;
+        let deposit = Deposit::get_from_events(org_id, journal_id, deposit_id, &mut tx).await?;
 
         let mut source_ids = HashSet::new();
         let mut parties = HashSet::new();
@@ -387,7 +444,8 @@ impl JournalService {
 
         assert_multiple_streams_exist(
             &mut tx,
-            journal_id,
+            org_id,
+            None,
             &funds.into_iter().collect::<Vec<_>>(),
             StreamType::Fund,
         )
@@ -395,15 +453,17 @@ impl JournalService {
 
         assert_multiple_streams_exist(
             &mut tx,
-            journal_id,
+            org_id,
+            None,
             &activities.into_iter().collect::<Vec<_>>(),
-            StreamType::Fund,
+            StreamType::Activity,
         )
         .await?;
 
         assert_multiple_streams_exist(
             &mut tx,
-            journal_id,
+            org_id,
+            None,
             &parties.into_iter().collect::<Vec<_>>(),
             StreamType::Party,
         )
@@ -413,11 +473,11 @@ impl JournalService {
             &mut tx,
             deposit_stream,
             JournalDomainEvent::DepositSourcesAdded {
-                deposit_id: id,
+                organization_id: org_id,
+                deposit_id,
                 journal_id,
                 sources,
             },
-            None,
             authority,
             timestamp,
             None,
@@ -432,21 +492,36 @@ impl JournalService {
     #[expect(unused)]
     pub async fn modify_deposit_instruments(
         &self,
-        id: DepositId,
+        org_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         instruments: Vec<Instrument>,
         authority: Authority,
         timestamp: Timestamp,
     ) -> JournalResult<EventId> {
         let mut tx = self.pool.begin().await?;
 
-        self.check_permissions_in_tx(&mut tx, journal_id, authority, Permissions::CREATE_DEPOSIT)
+        self.validate_permissions(org_id, authority, Permissions::UPDATE)
             .await?;
+        assert_stream_exists(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            journal_id,
+            StreamType::Journal,
+        )
+        .await?;
 
-        let deposit_stream =
-            get_stream_handle(&mut tx, journal_id, id, StreamType::Deposit).await?;
+        let deposit_stream = get_stream_handle(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            deposit_id,
+            StreamType::Deposit,
+        )
+        .await?;
 
-        let deposit = Deposit::get_from_events(id, journal_id, &mut tx).await?;
+        let deposit = Deposit::get_from_events(org_id, journal_id, deposit_id, &mut tx).await?;
 
         // validate that the old instruments exist
         for instrument in &instruments {
@@ -459,11 +534,11 @@ impl JournalService {
             &mut tx,
             deposit_stream,
             JournalDomainEvent::DepositInstrumentsModified {
-                deposit_id: id,
+                organization_id: org_id,
+                deposit_id,
                 journal_id,
                 instruments,
             },
-            None,
             authority,
             timestamp,
             None,
@@ -478,21 +553,36 @@ impl JournalService {
     #[expect(unused)]
     pub async fn modify_deposit_source(
         &self,
-        id: DepositId,
+        org_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         sources: Vec<Source>,
         authority: Authority,
         timestamp: Timestamp,
     ) -> JournalResult<EventId> {
         let mut tx = self.pool.begin().await?;
 
-        self.check_permissions_in_tx(&mut tx, journal_id, authority, Permissions::CREATE_DEPOSIT)
+        self.validate_permissions(org_id, authority, Permissions::UPDATE)
             .await?;
+        assert_stream_exists(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            journal_id,
+            StreamType::Journal,
+        )
+        .await?;
 
-        let deposit_stream =
-            get_stream_handle(&mut tx, journal_id, id, StreamType::Deposit).await?;
+        let deposit_stream = get_stream_handle(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            deposit_id,
+            StreamType::Deposit,
+        )
+        .await?;
 
-        let deposit = Deposit::get_from_events(id, journal_id, &mut tx).await?;
+        let deposit = Deposit::get_from_events(org_id, journal_id, deposit_id, &mut tx).await?;
 
         let mut parties = HashSet::new();
         let mut activities = HashSet::new();
@@ -514,7 +604,8 @@ impl JournalService {
 
         assert_multiple_streams_exist(
             &mut tx,
-            journal_id,
+            org_id,
+            None,
             &parties.into_iter().collect::<Vec<_>>(),
             StreamType::Party,
         )
@@ -522,7 +613,8 @@ impl JournalService {
 
         assert_multiple_streams_exist(
             &mut tx,
-            journal_id,
+            org_id,
+            None,
             &funds.into_iter().collect::<Vec<_>>(),
             StreamType::Fund,
         )
@@ -530,7 +622,8 @@ impl JournalService {
 
         assert_multiple_streams_exist(
             &mut tx,
-            journal_id,
+            org_id,
+            None,
             &activities.into_iter().collect::<Vec<_>>(),
             StreamType::Activity,
         )
@@ -540,11 +633,11 @@ impl JournalService {
             &mut tx,
             deposit_stream,
             JournalDomainEvent::DepositSourcesModified {
-                deposit_id: id,
+                organization_id: org_id,
+                deposit_id,
                 journal_id,
                 sources,
             },
-            None,
             authority,
             timestamp,
             None,
@@ -560,8 +653,9 @@ impl JournalService {
     #[expect(clippy::too_many_arguments)]
     pub async fn submit_deposit(
         &self,
-        id: DepositId,
+        org_id: OrganizationId,
         journal_id: JournalId,
+        deposit_id: DepositId,
         transaction_id: TransactionId,
         account_id: AccountId,
         date: Date,
@@ -572,26 +666,36 @@ impl JournalService {
 
         let mut tx = self.pool.begin().await?;
 
-        self.check_permissions_in_tx(&mut tx, journal_id, authority, Permissions::CREATE_DEPOSIT)
+        self.validate_permissions(org_id, authority, Permissions::UPDATE)
             .await?;
+        assert_stream_exists(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            journal_id,
+            StreamType::Journal,
+        )
+        .await?;
 
-        assert_stream_exists(&mut tx, journal_id, account_id, StreamType::Account).await?;
+        assert_stream_exists(&mut tx, org_id, None, account_id, StreamType::Account).await?;
 
-        let deposit_handle =
-            get_stream_handle(&mut tx, journal_id, id, StreamType::Deposit).await?;
+        let deposit_handle = get_stream_handle(
+            &mut tx,
+            org_id,
+            Some(journal_id),
+            deposit_id,
+            StreamType::Deposit,
+        )
+        .await?;
 
-        let deposit_payloads = sqlx::query_scalar!(
-            r#"SELECT payload as "payload: JournalDomainEvent" FROM journal_events WHERE journal_id = $1 AND stream_id = $2 AND stream_type = $3 ORDER BY event_id"#,
-            journal_id as JournalId,
-            id as DepositId,
-            StreamType::Deposit as i16
-        ).fetch_all(&mut *tx).await?;
+        let deposit_payloads =
+            Deposit::load_events(org_id, journal_id, deposit_id, &mut tx).await?;
 
         if matches!(
             deposit_payloads.last(),
             Some(JournalDomainEvent::DepositSubmitted { .. })
         ) {
-            Err(UnchangedResubmission(id))?
+            Err(UnchangedResubmission(deposit_id))?
         }
 
         let deposit = Deposit::from_events(deposit_payloads)?;
@@ -601,8 +705,6 @@ impl JournalService {
         } else {
             0
         };
-
-        let deposit = Deposit::get_from_events(id, journal_id, &mut tx).await?;
 
         let mut parties = HashSet::new();
         let mut activities = HashSet::new();
@@ -625,7 +727,8 @@ impl JournalService {
 
         assert_multiple_streams_exist(
             &mut tx,
-            journal_id,
+            org_id,
+            None,
             &parties.into_iter().collect::<Vec<_>>(),
             StreamType::Party,
         )
@@ -633,7 +736,8 @@ impl JournalService {
 
         assert_multiple_streams_exist(
             &mut tx,
-            journal_id,
+            org_id,
+            None,
             &funds.into_iter().collect::<Vec<_>>(),
             StreamType::Fund,
         )
@@ -641,7 +745,8 @@ impl JournalService {
 
         assert_multiple_streams_exist(
             &mut tx,
-            journal_id,
+            org_id,
+            None,
             &activities.into_iter().collect::<Vec<_>>(),
             StreamType::Activity,
         )
@@ -651,14 +756,14 @@ impl JournalService {
             &mut tx,
             deposit_handle,
             JournalDomainEvent::DepositSubmitted {
-                deposit_id: id,
+                organization_id: org_id,
+                deposit_id,
                 journal_id,
                 transaction_id,
                 account_id,
                 date,
                 transaction_version: version,
             },
-            None,
             authority,
             timestamp,
             None,
@@ -757,9 +862,14 @@ impl JournalService {
                 })?
             }
 
-            let tx_handle =
-                get_stream_handle(&mut tx, journal_id, transaction_id, StreamType::Transaction)
-                    .await?;
+            let tx_handle = get_stream_handle(
+                &mut tx,
+                org_id,
+                Some(journal_id),
+                transaction_id,
+                StreamType::Transaction,
+            )
+            .await?;
 
             // there shouldn't ever be a case where this is out of sync
             // unless the transaction is modified outside the deposit process
@@ -769,11 +879,11 @@ impl JournalService {
                 &mut tx,
                 tx_handle,
                 JournalDomainEvent::TransactionEntriesModified {
+                    organization_id: org_id,
                     transaction_id,
                     journal_id,
                     entries: TransactionEntries(entries),
                 },
-                None,
                 authority,
                 timestamp,
                 None,
@@ -783,6 +893,7 @@ impl JournalService {
             append_creation_event_in_tx(
                 &mut tx,
                 JournalDomainEvent::TransactionCreated {
+                    organization_id: org_id,
                     transaction_id,
                     journal_id,
                     entries: TransactionEntries(entries),
@@ -792,7 +903,6 @@ impl JournalService {
                         date.format("%Y-%m-%d")
                     ))?),
                 },
-                None,
                 authority,
                 timestamp,
                 None,

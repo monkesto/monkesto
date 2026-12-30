@@ -1,4 +1,3 @@
-use crate::authn::UserId;
 use crate::authn::user::UserError;
 use crate::email::EmailError;
 use crate::id::ident_error::IdentError;
@@ -19,6 +18,7 @@ use crate::journal::transaction::memo::MemoError;
 use crate::journal::transaction::{FinancialPeriodFromIntError, TransactionId};
 use crate::journal::{JournalId, PermissionDecodeError, Permissions};
 use crate::name::NameError;
+use crate::organization::OrganizationError;
 use crate::proto::DecodeError;
 use aws_sdk_s3::error::SdkError;
 use axum::http::StatusCode;
@@ -83,12 +83,6 @@ pub enum JournalError {
     #[error("The user doesn't have the {:?} permission", .0)]
     Permissions(Permissions),
 
-    #[error("The user {0} already has access to this journal")]
-    UserAlreadyHasAccess(UserId),
-
-    #[error("The user {0} doesn't have access to this journal")]
-    UserDoesntHaveAccess(UserId),
-
     #[error("Failed to create an Ident: {0}")]
     IdentCreation(#[from] IdentError),
 
@@ -107,6 +101,9 @@ pub enum JournalError {
 
     #[error("an S3 transaction failed: {0}")]
     S3(String),
+
+    #[error("invalid file key")]
+    InvalidFileKey,
 
     #[error("invalid file: {0}")]
     InvalidFile(FileId),
@@ -141,9 +138,6 @@ pub enum JournalError {
     #[error(transparent)]
     Email(#[from] EmailError),
 
-    #[error("tried to remove or update the permissions of the journal owner ({0})")]
-    OwnerModification(UserId),
-
     #[error(transparent)]
     ActivityKindFromInt(#[from] ActivityKindFromIntError),
 
@@ -172,6 +166,9 @@ pub enum JournalError {
 
     #[error(transparent)]
     ReturnValidation(#[from] ReturnValidationError),
+
+    #[error(transparent)]
+    Organization(#[from] OrganizationError),
 }
 
 impl<E, R> From<SdkError<E, R>> for JournalError {
@@ -209,6 +206,7 @@ impl IntoResponse for JournalError {
                 "Id collision, try again.",
             )
                 .into_response(),
+            InvalidFileKey => (StatusCode::BAD_REQUEST, "Invalid file key").into_response(),
             InvalidJournal(_)
             | InvalidAccount(_)
             | InvalidActivity(_)
@@ -228,16 +226,6 @@ impl IntoResponse for JournalError {
                 format!("The {:?} permission is required", perms),
             )
                 .into_response(),
-            UserAlreadyHasAccess(_) => (
-                StatusCode::CONFLICT,
-                "The user already has access to this journal",
-            )
-                .into_response(),
-            UserDoesntHaveAccess(_) => (
-                StatusCode::CONFLICT,
-                "The user doesn't have access to this journal",
-            )
-                .into_response(),
             JewelImport(e) => e.into_response(),
             IdentCreation(_) => (StatusCode::BAD_REQUEST, "Invalid id").into_response(),
             Memo(_) => (
@@ -252,11 +240,6 @@ impl IntoResponse for JournalError {
                 .into_response(),
             User(e) => e.into_response(),
             Email(_) => (StatusCode::BAD_REQUEST, "Invalid email").into_response(),
-            OwnerModification(_) => (
-                StatusCode::BAD_REQUEST,
-                "Can't update the permissions of or remove the journal owner",
-            )
-                .into_response(),
             ActivityKindFromInt(_) => {
                 (StatusCode::BAD_REQUEST, "Invalid activity kind").into_response()
             }
@@ -273,6 +256,7 @@ impl IntoResponse for JournalError {
                 (StatusCode::BAD_REQUEST, "Invalid period").into_response()
             }
             ReturnValidation(e) => e.into_response(),
+            Organization(e) => e.into_response(),
         }
     }
 }

@@ -6,9 +6,12 @@ command = "tailwindcss"
 args = ["-i", "./style/input.css", "-o", "./target/site/pkg/monkesto.css", "--watch"]
 
 [tasks.watch-server]
-env = { DEFAULT_ENV_FILE = ".env.development" }
 command = "cargo"
 args = ["watch", "-x", "run", "-i", "object_storage"]
+
+[tasks.watch-server.env]
+DEFAULT_ENV_FILE = ".env.development"
+SQLX_OFFLINE = { value = "true", condition = { env_not_set = ["SQLX_OFFLINE"] } }
 
 [tasks.dev]
 dependencies = ["expense", "organizations"]
