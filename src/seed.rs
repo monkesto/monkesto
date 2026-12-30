@@ -70,7 +70,8 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
             pacioli_invite,
             Email::try_new("pacioli@monkesto.com")?,
             Name::try_new("dev organization".to_string())?,
-            pacioli_authority,
+            // pacioli may not be an admin
+            Authority::Direct(Actor::System),
             time_provider.get_time(),
             &state.hmac_key,
         )
