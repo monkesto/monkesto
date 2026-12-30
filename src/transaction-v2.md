@@ -29,8 +29,6 @@ enum EntryKind {
     Activity {
         activity: ActivityId,
         fund: Fund,
-        kind: ActivityKind,
-        scope: ActivityScope,
     },
 }
 
@@ -44,14 +42,15 @@ enum AccountKind {
     Liability,
 }
 
+struct Activity {
+    id: ActivityId,
+    name: Name,
+    kind: ActivityKind,
+}
+
 enum ActivityKind {
     Income,
     Expense,
-}
-
-enum ActivityScope {
-    Internal,
-    External,
 }
 ```
 
@@ -89,18 +88,14 @@ without involving a fund or activity.
 Every activity entry has a fund. The general fund is the default when no named,
 designated fund applies. It is a fund value rather than the absence of one.
 
-Each activity entry also has a kind, either Income or Expense, and a scope,
-either Internal or External. Internal entries represent allocations between
-funds. External entries represent activity involving the outside world.
-Kind and scope belong to the entry. The same activity can be used for income,
-expenses, and internal allocations. Kind and scope are independent of the
-entry's debit or credit side.
+Each activity is classified as Income or Expense when it is created. Every
+entry that references the activity uses that classification. The entry's
+debit or credit side determines whether the amount increases or reduces it.
+For example, a purchase debits Supplies and a supplier refund credits Supplies.
+Both use the same expense activity, so the refund reduces reported spending.
 
-Within each transaction, total debits and credits must balance. Internal
-activity entries must also balance among themselves.
-
-Kind and scope are used in activity reporting. Reports can show internal income
-and expenses separately or combine them as net transfers.
+Within each transaction, debits and credits must balance independently for
+each [journal](journal.md) and currency.
 
 References to journals, accounts, and activities do not include `id` in the
 field name. Their types identify them as IDs.
@@ -121,3 +116,19 @@ payments, and is not yet designed.
 [cancellations](cancellation.md) produce transactions when they are
 [submitted](submission.md). A transaction does not refer to what produced it;
 the producer records which transaction and entries it produced.
+
+## Internal and external transactions
+
+A transaction is **internal** to a set of funds if it leaves their combined
+balance unchanged. It is **external** if it increases or decreases that
+balance. The report determines this classification from the funds in scope.
+
+For each transaction, consider only activity entries for funds in scope.
+If there are none, omit the transaction. For each currency, subtract total
+debits from total credits across those entries. If the result is zero, exclude
+those entries from income and expense totals. Otherwise, include each entry
+according to its activity's kind.
+
+For example, a $500 allocation from General to Youth is external to either
+fund alone and internal to both together. This holds even if the funds are
+in separate journals and the money moves between bank accounts.
