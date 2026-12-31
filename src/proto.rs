@@ -4,7 +4,6 @@ use crate::email::EmailError;
 use crate::id::ident_error::IdentError;
 use crate::journal::account::AccountTypeFromIntError;
 use crate::journal::activity::kind::ActivityKindFromIntError;
-use crate::journal::activity::scope::ActivityScopeFromIntError;
 use crate::journal::transaction::FinancialPeriodFromIntError;
 use crate::journal::transaction::entry::EntrySideFromIntError;
 use crate::journal::transaction::memo::MemoError;
@@ -134,8 +133,6 @@ pub enum DecodeError {
     EntrySideFromInt(#[from] EntrySideFromIntError),
     #[error("failed to parse an ActivityType from the int {0}")]
     ActivityTypeFromInt(#[from] ActivityKindFromIntError),
-    #[error("failed to parse an ActivityScope from the int {0}")]
-    ActivityScopeFromInt(#[from] ActivityScopeFromIntError),
     #[error("invalid prost message: {0}")]
     InvalidMessage(#[from] prost::DecodeError),
 }

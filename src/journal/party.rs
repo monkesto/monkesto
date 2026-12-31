@@ -52,6 +52,7 @@ impl JournalService {
     }
 
     // TODO(Gabriel): temporarily building from events here
+    #[expect(unused)]
     pub async fn list_parties(
         &self,
         org_id: OrganizationId,

@@ -7,13 +7,11 @@ message ProtoEntryKind {
   message ProtoActivityEntryKind {
     required id.ident.ProtoIdent activity_id = 1;
     required id.ident.ProtoIdent fund_id = 2;
-    required int32 scope = 3;
   }
 
   oneof proto_entry_kind_variant {
     id.ident.ProtoIdent account = 1;
     ProtoActivityEntryKind activity = 2;
-    id.ident.ProtoIdent party = 3;
   }
 }
 

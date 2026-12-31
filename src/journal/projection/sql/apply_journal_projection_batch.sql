@@ -57,7 +57,7 @@ BEGIN
                         amount BIGINT, entry_side SMALLINT, account_id TEXT, fund_id TEXT, activity_id TEXT
                     )
                 LOOP
-                    balance_delta := CASE WHEN entry.entry_side = 1 THEN -entry.amount ELSE entry.amount END;
+                    balance_delta := CASE WHEN entry.entry_side = 1 THEN entry.amount ELSE -entry.amount END;
                     IF entry.account_id IS NOT NULL THEN
                         UPDATE accounts SET balance = balance + balance_delta
                         WHERE organization_id = p_organization_id AND id = entry.account_id;
@@ -68,7 +68,7 @@ BEGIN
                         IF NOT FOUND THEN
                             RAISE EXCEPTION 'journal % event %: missing fund %', e.journal_id, e.event_id, entry.fund_id;
                         END IF;
-                        UPDATE activities SET balance = balance - balance_delta
+                        UPDATE activities SET balance = balance + balance_delta
                         WHERE organization_id = p_organization_id AND id = entry.activity_id;
                     END IF;
                     IF NOT FOUND THEN

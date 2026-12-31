@@ -260,7 +260,7 @@ fn projection_record(event_id: EventId, event: JournalDomainEvent) -> Value {
         } => {
             let balance_entries: Vec<_> = entries
                 .iter()
-                .filter_map(|entry| {
+                .map(|entry| {
                     let (account, activity, fund) = match &entry.entry_kind {
                         EntryKind::Account { account_id } => {
                             (Some(account_id.as_str()), None, None)
@@ -270,12 +270,11 @@ fn projection_record(event_id: EventId, event: JournalDomainEvent) -> Value {
                             fund_id,
                             ..
                         } => (None, Some(activity_id.as_str()), Some(fund_id.as_str())),
-                        EntryKind::Party { .. } => return None,
                     };
-                    Some(json!({
+                    json!({
                         "amount": entry.amount, "entry_side": entry.entry_side as i16,
                         "account_id": account, "activity_id": activity, "fund_id": fund
-                    }))
+                    })
                 })
                 .collect();
             json!({

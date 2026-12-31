@@ -3,7 +3,6 @@ use crate::id;
 use crate::id::Ident;
 use crate::journal::account::AccountId;
 use crate::journal::activity::ActivityId;
-use crate::journal::activity::scope::ActivityScope;
 use crate::journal::error::{JournalError, JournalResult};
 use crate::journal::event::JournalDomainEvent;
 use crate::journal::fund::FundId;
@@ -819,21 +818,9 @@ impl JournalService {
             entries.push(TransactionEntry {
                 entry_id,
                 amount: deposit_total.unsigned_abs(),
-                entry_side: EntrySide::Credit,
+                entry_side: EntrySide::Debit,
                 entry_kind: EntryKind::Account { account_id },
             });
-
-            for (party_id, amount) in party_amounts {
-                if amount != 0 {
-                    entry_id += 1;
-                    entries.push(TransactionEntry {
-                        entry_id,
-                        amount: amount.unsigned_abs(),
-                        entry_side: EntrySide::Debit,
-                        entry_kind: EntryKind::Party { party_id },
-                    })
-                }
-            }
 
             for ((fund_id, activity_id), amount) in fund_amounts {
                 if amount != 0 {
@@ -845,7 +832,6 @@ impl JournalService {
                         entry_kind: EntryKind::Activity {
                             activity_id,
                             fund_id,
-                            scope: ActivityScope::External,
                         },
                     })
                 }

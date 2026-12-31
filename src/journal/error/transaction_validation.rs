@@ -4,6 +4,7 @@ use axum::response::{IntoResponse, Response};
 use thiserror::Error;
 
 #[derive(Error, Debug, PartialEq)]
+#[expect(unused)]
 pub enum TransactionValidationError {
     #[error("Did not receive any transaction entries")]
     NoTransactionEntries,

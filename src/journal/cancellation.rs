@@ -2,7 +2,6 @@ use crate::authority::Authority;
 use crate::id;
 use crate::id::Ident;
 use crate::journal::account::AccountId;
-use crate::journal::activity::scope::ActivityScope;
 use crate::journal::error::{JournalError, JournalResult};
 use crate::journal::event::JournalDomainEvent;
 use crate::journal::line::Line;
@@ -119,7 +118,6 @@ impl JournalService {
                 entry_kind: EntryKind::Activity {
                     activity_id: line.activity,
                     fund_id: line.fund,
-                    scope: ActivityScope::External,
                 },
             });
 
@@ -129,17 +127,8 @@ impl JournalService {
         transaction_entries.push(TransactionEntry {
             entry_id,
             amount: cancellation_sum.unsigned_abs(),
-            entry_side: EntrySide::Credit,
-            entry_kind: EntryKind::Account { account_id },
-        });
-
-        entry_id += 1;
-
-        transaction_entries.push(TransactionEntry {
-            entry_id,
-            amount: cancellation_sum.unsigned_abs(),
             entry_side: EntrySide::Debit,
-            entry_kind: EntryKind::Party { party_id: payee },
+            entry_kind: EntryKind::Account { account_id },
         });
 
         let event_id = append_creation_event_in_tx(

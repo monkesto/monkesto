@@ -1,8 +1,6 @@
 use crate::journal::account::AccountId;
 use crate::journal::activity::ActivityId;
-use crate::journal::activity::scope::ActivityScope;
 use crate::journal::fund::FundId;
-use crate::journal::party::PartyId;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use sqlx::encode::IsNull;
@@ -25,15 +23,6 @@ pub enum EntrySide {
 #[derive(Debug, Error, PartialEq)]
 #[error("{0}")]
 pub struct EntrySideFromIntError(pub i8);
-
-impl EntrySide {
-    pub fn opposite(self) -> Self {
-        match self {
-            Self::Debit => Self::Credit,
-            Self::Credit => Self::Debit,
-        }
-    }
-}
 
 impl TryFrom<i8> for EntrySide {
     type Error = EntrySideFromIntError;
@@ -79,7 +68,7 @@ impl Display for EntrySide {
     }
 }
 
-#[derive(Copy, Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Serialize, Deserialize, Debug, PartialEq, Eq, Hash)]
 pub enum EntryKind {
     Account {
         account_id: AccountId,
@@ -87,10 +76,6 @@ pub enum EntryKind {
     Activity {
         activity_id: ActivityId,
         fund_id: FundId,
-        scope: ActivityScope,
-    },
-    Party {
-        party_id: PartyId,
     },
 }
 
@@ -140,13 +125,10 @@ impl From<EntryKind> for ProtoEntryKind {
             EntryKind::Activity {
                 activity_id,
                 fund_id,
-                scope,
             } => ProtoEntryKindVariant::Activity(ProtoActivityEntryKind {
                 activity_id: activity_id.into(),
                 fund_id: fund_id.into(),
-                scope: scope as i32,
             }),
-            EntryKind::Party { party_id } => ProtoEntryKindVariant::Party(party_id.into()),
         };
 
         ProtoEntryKind {
@@ -168,10 +150,6 @@ impl TryFrom<ProtoEntryKind> for EntryKind {
             ProtoEntryKindVariant::Activity(ek) => EntryKind::Activity {
                 activity_id: ek.activity_id.try_into()?,
                 fund_id: ek.fund_id.try_into()?,
-                scope: (ek.scope as i8).try_into()?,
-            },
-            ProtoEntryKindVariant::Party(id) => EntryKind::Party {
-                party_id: id.try_into()?,
             },
         };
 

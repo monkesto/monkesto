@@ -1,7 +1,6 @@
 use crate::organization::OrganizationId;
 pub mod commands;
 pub mod kind;
-pub mod scope;
 pub mod views;
 
 use crate::authority::Authority;

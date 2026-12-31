@@ -1,11 +1,10 @@
 use crate::organization::OrganizationId;
-pub mod commands;
 pub mod entry;
 pub mod memo;
 pub mod views;
 use crate::id::Ident;
 use axum::Router;
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum_login::login_required;
 use std::collections::HashSet;
 
@@ -17,16 +16,11 @@ pub fn router() -> Router<crate::StateType> {
             "/journal/{org_id}/{journal_id}/transaction",
             get(views::transaction_list_page),
         )
-        .route(
-            "/journal/{org_id}/{journal_id}/transaction",
-            post(commands::transact),
-        )
         .route_layer(login_required!(crate::BackendType, login_url = "/signin"))
 }
 
 use crate::authority::Authority;
 use crate::id;
-use crate::journal::activity::scope::ActivityScope;
 use crate::journal::error::{JournalResult, TransactionValidationError};
 use crate::journal::event::JournalDomainEvent;
 use crate::journal::service::stream_lock::{
@@ -157,9 +151,7 @@ impl JournalService {
         let mut account_ids = Vec::new();
         let mut activity_ids = Vec::new();
         let mut fund_ids = Vec::new();
-        let mut party_ids = Vec::new();
-        let mut account_and_external_balance = 0_i128;
-        let mut internal_transfer_balance = 0_i128;
+        let mut total_balance = 0;
 
         let mut entry_ids = HashSet::new();
 
@@ -173,31 +165,22 @@ impl JournalService {
                 EntrySide::Debit => -amount,
                 EntrySide::Credit => amount,
             };
+            total_balance += change;
             match entry.entry_kind {
                 EntryKind::Account { account_id } => {
                     account_ids.push(account_id);
-                    account_and_external_balance += change;
                 }
                 EntryKind::Activity {
                     activity_id,
                     fund_id,
-                    scope,
                 } => {
                     activity_ids.push(activity_id);
                     fund_ids.push(fund_id);
-                    match scope {
-                        ActivityScope::Internal => internal_transfer_balance += change,
-                        ActivityScope::External => account_and_external_balance += change,
-                    }
-                }
-                EntryKind::Party { party_id } => {
-                    party_ids.push(party_id);
-                    account_and_external_balance += change;
                 }
             }
         }
 
-        if account_and_external_balance != 0 || internal_transfer_balance != 0 {
+        if total_balance != 0 {
             return Err(TransactionValidationError::ImbalancedTransaction.into());
         }
 
@@ -208,8 +191,6 @@ impl JournalService {
             .await?;
 
         assert_multiple_streams_exist(&mut tx, org_id, None, &fund_ids, StreamType::Fund).await?;
-
-        assert_multiple_streams_exist(&mut tx, org_id, None, &party_ids, StreamType::Party).await?;
 
         let event_id = append_creation_event_in_tx(
             &mut tx,
