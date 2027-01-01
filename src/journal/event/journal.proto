@@ -43,7 +43,7 @@ message ProtoJournalDomainEvent {
 
   message ProtoTransactionCreated {
     required id.ident.ProtoIdent organization_id = 1;
-    required id.ident.ProtoIdent journal_id = 2;
+    reserved 2;
     required id.ident.ProtoIdent transaction_id = 3;
     required int32 financial_period = 4;
     optional transaction.memo.memo.ProtoMemo memo = 5;
@@ -52,7 +52,7 @@ message ProtoJournalDomainEvent {
 
   message ProtoTransactionEntriesModified {
     required id.ident.ProtoIdent organization_id = 1;
-    required id.ident.ProtoIdent journal_id = 2;
+    reserved 2;
     required id.ident.ProtoIdent transaction_id = 3;
     required transaction.entry.entry.ProtoTransactionEntries entries = 4;
   }

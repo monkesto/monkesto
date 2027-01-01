@@ -225,6 +225,14 @@ impl JournalService {
 fn projection_record(event_id: EventId, event: JournalDomainEvent) -> Value {
     use JournalDomainEvent::*;
 
+    let (transaction_kind, transaction_period, transaction_memo) = match &event {
+        TransactionCreated { period, memo, .. } => (
+            "TransactionCreated",
+            Some(*period as i16),
+            memo.as_ref().map(|m| m.to_string()),
+        ),
+        _ => ("TransactionEntriesModified", None, None),
+    };
     match event {
         JournalCreated { name, .. } => json!({
             "event_id": event_id, "kind": "JournalCreated",
@@ -253,8 +261,11 @@ fn projection_record(event_id: EventId, event: JournalDomainEvent) -> Value {
         }),
         TransactionCreated {
             transaction_id,
-            period: financial_period,
-            memo,
+            entries,
+            ..
+        }
+        | TransactionEntriesModified {
+            transaction_id,
             entries,
             ..
         } => {
@@ -272,14 +283,15 @@ fn projection_record(event_id: EventId, event: JournalDomainEvent) -> Value {
                         } => (None, Some(activity_id.as_str()), Some(fund_id.as_str())),
                     };
                     json!({
+                        "entry_id": entry.entry_id, "journal_id": entry.journal_id.to_string(),
                         "amount": entry.amount, "entry_side": entry.entry_side as i16,
                         "account_id": account, "activity_id": activity, "fund_id": fund
                     })
                 })
                 .collect();
             json!({
-                "event_id": event_id, "kind": "TransactionCreated", "id": transaction_id.as_str(),
-                "financial_period": financial_period as i16, "memo": memo.as_ref().map(AsRef::<str>::as_ref),
+                "event_id": event_id, "kind": transaction_kind, "id": transaction_id.as_str(),
+                "financial_period": transaction_period, "memo": transaction_memo,
                 "entries": hex::encode(ProtoTransactionEntries::from(entries).encode_to_vec()),
                 "balance_entries": balance_entries
             })
@@ -318,5 +330,178 @@ fn projection_record(event_id: EventId, event: JournalDomainEvent) -> Value {
                 "event_id": event_id, "kind": "Unused"
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+    use crate::journal::account::AccountId;
+    use crate::journal::transaction::entry::{EntrySide, TransactionEntries, TransactionEntry};
+    use crate::journal::transaction::{FinancialPeriod, TransactionId};
+
+    fn entries(
+        a: JournalId,
+        b: JournalId,
+        bank: AccountId,
+        other: AccountId,
+        amount: u64,
+    ) -> TransactionEntries {
+        TransactionEntries(vec![
+            TransactionEntry {
+                entry_id: 1,
+                journal_id: a,
+                amount: 100,
+                entry_side: EntrySide::Debit,
+                entry_kind: EntryKind::Account { account_id: bank },
+            },
+            TransactionEntry {
+                entry_id: 2,
+                journal_id: a,
+                amount: 100,
+                entry_side: EntrySide::Credit,
+                entry_kind: EntryKind::Account { account_id: other },
+            },
+            TransactionEntry {
+                entry_id: 3,
+                journal_id: b,
+                amount,
+                entry_side: EntrySide::Credit,
+                entry_kind: EntryKind::Account { account_id: bank },
+            },
+            TransactionEntry {
+                entry_id: 4,
+                journal_id: b,
+                amount,
+                entry_side: EntrySide::Debit,
+                entry_kind: EntryKind::Account { account_id: other },
+            },
+        ])
+    }
+
+    #[sqlx::test]
+    #[ignore = "requires PostgreSQL disposable test databases"]
+    async fn projects_and_replaces_entries_across_journals(
+        pool: PgPool,
+    ) -> Result<(), axum::BoxError> {
+        install_sql(&pool).await?;
+        let org = OrganizationId::new();
+        let a = JournalId::new();
+        let b = JournalId::new();
+        let c = JournalId::new();
+        let bank = AccountId::new();
+        let other = AccountId::new();
+        let id = TransactionId::new();
+        for account in [bank, other] {
+            sqlx::query!("INSERT INTO accounts (organization_id,id,name,account_type,balance) VALUES ($1,$2,'Account',1,0)", org as OrganizationId, account as AccountId).execute(&pool).await?;
+        }
+        for journal in [a, b, c] {
+            sqlx::query!("INSERT INTO journal_stream (organization_id,journal_id,version,valid) VALUES ($1,$2,0,true)", org as OrganizationId, journal as JournalId).execute(&pool).await?;
+        }
+        for account in [bank, other] {
+            sqlx::query!("INSERT INTO account_stream (organization_id,account_id,version,valid) VALUES ($1,$2,0,true)", org as OrganizationId, account as AccountId).execute(&pool).await?;
+        }
+        let event = JournalDomainEvent::TransactionCreated {
+            organization_id: org,
+            transaction_id: id,
+            period: FinancialPeriod::January,
+            memo: None,
+            entries: entries(a, b, bank, other, 200),
+        };
+        assert_eq!(event.journal_id(), None);
+        use crate::authority::{Actor, Authority};
+        use crate::journal::service::StreamType;
+        use crate::journal::service::stream_lock::{
+            append_creation_event_in_tx, append_modification_event_in_tx, get_stream_handle,
+        };
+        let authority = Authority::Direct(Actor::System);
+        let timestamp = crate::time::Timestamp(chrono::DateTime::UNIX_EPOCH);
+        let mut tx = pool.begin().await?;
+        let event_id =
+            append_creation_event_in_tx(&mut tx, event.clone(), authority, timestamp, None).await?;
+        tx.commit().await?;
+        let mut tx = pool.begin().await?;
+        assert!(
+            append_creation_event_in_tx(&mut tx, event.clone(), authority, timestamp, None)
+                .await
+                .is_err(),
+            "transaction IDs are unique across the organization"
+        );
+        tx.rollback().await?;
+        let missing = JournalDomainEvent::TransactionCreated {
+            organization_id: org,
+            transaction_id: TransactionId::new(),
+            period: FinancialPeriod::January,
+            memo: None,
+            entries: entries(a, JournalId::new(), bank, other, 200),
+        };
+        let mut tx = pool.begin().await?;
+        assert!(
+            append_creation_event_in_tx(&mut tx, missing, authority, timestamp, None)
+                .await
+                .is_err(),
+            "every entry journal must exist in the organization"
+        );
+        tx.rollback().await?;
+        let record = projection_record(event_id, event);
+        sqlx::query!(
+            "SELECT apply_journal_projection_batch($1,$2)",
+            org as OrganizationId,
+            Json(vec![record]) as _
+        )
+        .fetch_one(&pool)
+        .await?;
+        let balances = sqlx::query!(r#"SELECT journal_id AS "journal_id!", balance::bigint AS "balance!" FROM journal_account_balances WHERE organization_id=$1 AND account_id=$2"#, org as OrganizationId, bank as AccountId).fetch_all(&pool).await?;
+        assert_eq!(balances.len(), 2);
+        assert!(
+            balances
+                .iter()
+                .any(|row| row.journal_id == a.to_string() && row.balance == 100)
+        );
+        assert!(
+            balances
+                .iter()
+                .any(|row| row.journal_id == b.to_string() && row.balance == -200)
+        );
+        let event = JournalDomainEvent::TransactionEntriesModified {
+            organization_id: org,
+            transaction_id: id,
+            entries: entries(a, c, bank, other, 300),
+        };
+        let mut tx = pool.begin().await?;
+        let handle = get_stream_handle(&mut tx, org, None, id, StreamType::Transaction).await?;
+        let event_id = append_modification_event_in_tx(
+            &mut tx,
+            handle,
+            event.clone(),
+            authority,
+            timestamp,
+            None,
+        )
+        .await?;
+        tx.commit().await?;
+        let record = projection_record(event_id, event);
+        // Reapplying an identical replacement must not double its balance effects.
+        for _ in 0..2 {
+            sqlx::query!(
+                "SELECT apply_journal_projection_batch($1,$2)",
+                org as OrganizationId,
+                Json(vec![record.clone()]) as _
+            )
+            .fetch_one(&pool)
+            .await?;
+        }
+        let rows = sqlx::query!("SELECT journal_id FROM transaction_entries WHERE organization_id=$1 AND transaction_id=$2", org as OrganizationId, id as TransactionId).fetch_all(&pool).await?;
+        assert_eq!(rows.len(), 4);
+        assert!(!rows.iter().any(|row| row.journal_id == b.to_string()));
+        let balance = sqlx::query!(
+            "SELECT balance FROM accounts WHERE organization_id=$1 AND id=$2",
+            org as OrganizationId,
+            bank as AccountId
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(balance.balance, -200);
+        Ok(())
     }
 }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO account_stream (organization_id,account_id,version,valid) VALUES ($1,$2,0,true)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "460bf8b166a132e1ff1a3929c7a31ab6590ba20b6c8f01881597bcf3740d0bf6"
+}

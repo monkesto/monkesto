@@ -215,6 +215,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
             Memo::try_new("Tuition Payment".to_string()).map_err(JournalError::from)?,
             vec![
                 TransactionEntry {
+                    journal_id: maple_ridge_academy_id,
                     entry_id: 0,
                     entry_kind: EntryKind::Account {
                         account_id: assets_id,
@@ -223,6 +224,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
                     entry_side: EntrySide::Debit,
                 },
                 TransactionEntry {
+                    journal_id: maple_ridge_academy_id,
                     entry_id: 1,
                     entry_kind: EntryKind::Account {
                         account_id: revenue_id,
@@ -237,6 +239,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
             Memo::try_new("Salary".to_string()).map_err(JournalError::from)?,
             vec![
                 TransactionEntry {
+                    journal_id: maple_ridge_academy_id,
                     entry_id: 0,
                     entry_kind: EntryKind::Account {
                         account_id: expenses_id,
@@ -245,6 +248,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
                     entry_side: EntrySide::Debit,
                 },
                 TransactionEntry {
+                    journal_id: maple_ridge_academy_id,
                     entry_id: 1,
                     entry_kind: EntryKind::Account {
                         account_id: assets_id,
@@ -259,6 +263,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
             Memo::try_new("Textbooks".to_string()).map_err(JournalError::from)?,
             vec![
                 TransactionEntry {
+                    journal_id: maple_ridge_academy_id,
                     entry_id: 0,
                     entry_kind: EntryKind::Account {
                         account_id: expenses_id,
@@ -267,6 +272,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
                     entry_side: EntrySide::Debit,
                 },
                 TransactionEntry {
+                    journal_id: maple_ridge_academy_id,
                     entry_id: 1,
                     entry_kind: EntryKind::Account {
                         account_id: assets_id,
@@ -281,6 +287,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
             Memo::try_new("Tuition Payment".to_string()).map_err(JournalError::from)?,
             vec![
                 TransactionEntry {
+                    journal_id: maple_ridge_academy_id,
                     entry_id: 0,
                     entry_kind: EntryKind::Account {
                         account_id: assets_id,
@@ -289,6 +296,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
                     entry_side: EntrySide::Debit,
                 },
                 TransactionEntry {
+                    journal_id: maple_ridge_academy_id,
                     entry_id: 1,
                     entry_kind: EntryKind::Account {
                         account_id: revenue_id,
@@ -303,6 +311,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
             Memo::try_new("Check Deposit".to_string()).map_err(JournalError::from)?,
             vec![
                 TransactionEntry {
+                    journal_id: maple_ridge_academy_id,
                     entry_id: 0,
                     entry_kind: EntryKind::Account {
                         account_id: expenses_id,
@@ -311,6 +320,7 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
                     entry_side: EntrySide::Debit,
                 },
                 TransactionEntry {
+                    journal_id: maple_ridge_academy_id,
                     entry_id: 1,
                     entry_kind: EntryKind::Account {
                         account_id: assets_id,
@@ -330,7 +340,6 @@ pub(crate) async fn seed_dev_data(state: &AppState) -> JournalResult<()> {
             .journal_service
             .create_transaction(
                 org_id,
-                maple_ridge_academy_id,
                 id,
                 TransactionEntries(entries),
                 period,

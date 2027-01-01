@@ -269,3 +269,21 @@ journal and account events. Balances and activity editing are outside this view.
 Funds are managed at `/journal-next/{organization_id}/fund/` with a required
 name. `FundCreated` joins the same organization feed; fund balances and editing
 are outside this view.
+
+### Transaction entry journals (breaking change)
+
+Transactions are organization-scoped. Every transaction entry requires its own
+journal; creation and entry replacement validate each journal independently.
+Transaction events no longer carry a transaction-level journal. Deposits,
+payments, returns, cancellations, and Jewel imports write the journal on each
+entry. Journal transaction lists select the transaction's matching entries.
+
+The migration resets Journal data once: old transaction payloads lack required
+entry journals and are intentionally unsupported. It preserves authentication,
+organizations, Expense, and shared file-service records, changes transaction
+stream keys, and adds per-journal entry and balance projections. Back up the
+database and stop old application replicas before deploying. Do not run old
+writers or readers alongside this build. Subsequent restarts do not reset data.
+
+Run the PostgreSQL projection regression with a development `DATABASE_URL`:
+`cargo test projects_and_replaces_entries_across_journals -- --ignored`.

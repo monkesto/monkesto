@@ -116,8 +116,6 @@ impl<'r> Decode<'r, Postgres> for FinancialPeriod {
 
 pub struct TransactionState {
     pub transaction_id: TransactionId,
-    #[expect(unused)]
-    pub journal_id: JournalId,
     pub entries: TransactionEntries,
     pub memo: Option<Memo>,
 }
@@ -127,7 +125,6 @@ impl JournalService {
     pub async fn create_transaction(
         &self,
         org_id: OrganizationId,
-        journal_id: JournalId,
         transaction_id: TransactionId,
         entries: TransactionEntries,
         period: FinancialPeriod,
@@ -139,65 +136,11 @@ impl JournalService {
 
         self.validate_permissions(org_id, authority, Permissions::CREATE)
             .await?;
-        assert_stream_exists(
-            &mut tx,
-            org_id,
-            Some(journal_id),
-            journal_id,
-            StreamType::Journal,
-        )
-        .await?;
-
-        let mut account_ids = Vec::new();
-        let mut activity_ids = Vec::new();
-        let mut fund_ids = Vec::new();
-        let mut total_balance = 0;
-
-        let mut entry_ids = HashSet::new();
-
-        for entry in &entries.0 {
-            if !entry_ids.insert(entry.entry_id) {
-                Err(TransactionValidationError::EntryIdCollision(entry.entry_id))?;
-            }
-
-            let amount = i128::from(entry.amount);
-            let change = match entry.entry_side {
-                EntrySide::Debit => -amount,
-                EntrySide::Credit => amount,
-            };
-            total_balance += change;
-            match entry.entry_kind {
-                EntryKind::Account { account_id } => {
-                    account_ids.push(account_id);
-                }
-                EntryKind::Activity {
-                    activity_id,
-                    fund_id,
-                } => {
-                    activity_ids.push(activity_id);
-                    fund_ids.push(fund_id);
-                }
-            }
-        }
-
-        if total_balance != 0 {
-            return Err(TransactionValidationError::ImbalancedTransaction.into());
-        }
-
-        assert_multiple_streams_exist(&mut tx, org_id, None, &account_ids, StreamType::Account)
-            .await?;
-
-        assert_multiple_streams_exist(&mut tx, org_id, None, &activity_ids, StreamType::Activity)
-            .await?;
-
-        assert_multiple_streams_exist(&mut tx, org_id, None, &fund_ids, StreamType::Fund).await?;
-
         let event_id = append_creation_event_in_tx(
             &mut tx,
             JournalDomainEvent::TransactionCreated {
                 organization_id: org_id,
                 transaction_id,
-                journal_id,
                 period,
                 memo,
                 entries,
@@ -224,11 +167,11 @@ impl JournalService {
         // TODO(Gabriel): pagination
         let transactions = sqlx::query!(
             r#"
-            SELECT t.id as "transaction_id: TransactionId", t.journal_id as "journal_id: JournalId", t.memo as "memo: Memo", t.entries as "entries: TransactionEntries", e.authority as "authority: Authority", e.timestamp as "timestamp: Timestamp", e.display_timestamp as "display_timestamp: Timestamp"
+            SELECT t.id as "transaction_id: TransactionId", t.memo as "memo: Memo", t.entries as "entries: TransactionEntries", e.authority as "authority: Authority", e.timestamp as "timestamp: Timestamp", e.display_timestamp as "display_timestamp: Timestamp"
             FROM transactions t
             INNER JOIN journal_events e
-                ON e.organization_id = t.organization_id AND e.journal_id = t.journal_id AND e.stream_id = t.id AND e.stream_type = $2 AND e.event_type = $3
-            WHERE t.organization_id = $4 AND t.journal_id = $1
+                ON e.organization_id = t.organization_id AND e.stream_id = t.id AND e.stream_type = $2 AND e.event_type = $3
+            WHERE t.organization_id = $4 AND EXISTS (SELECT FROM transaction_entries te WHERE te.organization_id = t.organization_id AND te.transaction_id = t.id AND te.journal_id = $1)
             ORDER BY COALESCE(e.display_timestamp, e.timestamp) DESC
             "#,
             journal_id as JournalId,
@@ -242,12 +185,180 @@ impl JournalService {
 
             (TransactionState {
                 transaction_id: t.transaction_id,
-                journal_id,
-                entries: t.entries,
+                entries: TransactionEntries(t.entries.0.into_iter().filter(|entry| entry.journal_id == journal_id).collect()),
                 memo: t.memo,
             }, t.authority, timestamp)
         }).collect();
 
         Ok(transactions)
+    }
+}
+
+/// Every journal in an organization transaction must balance independently.
+pub(crate) fn validate_entries(entries: &TransactionEntries) -> JournalResult<Vec<JournalId>> {
+    use std::collections::HashMap;
+    if entries.0.is_empty() {
+        return Err(TransactionValidationError::NoTransactionEntries.into());
+    }
+    let mut ids = HashSet::new();
+    let mut balances: HashMap<JournalId, i128> = HashMap::new();
+    for entry in &entries.0 {
+        if !ids.insert(entry.entry_id) {
+            return Err(TransactionValidationError::EntryIdCollision(entry.entry_id).into());
+        }
+        if entry.amount > i64::MAX as u64 {
+            return Err(TransactionValidationError::OutOfRange(entry.amount.to_string()).into());
+        }
+        let delta = i128::from(entry.amount)
+            * if entry.entry_side == EntrySide::Debit {
+                1
+            } else {
+                -1
+            };
+        *balances.entry(entry.journal_id).or_default() += delta;
+    }
+    let mut journals: Vec<_> = balances.keys().copied().collect();
+    journals.sort_by_key(ToString::to_string);
+    for journal in &journals {
+        if balances[journal] != 0 {
+            return Err(TransactionValidationError::ImbalancedJournal(*journal).into());
+        }
+    }
+    Ok(journals)
+}
+
+pub(crate) async fn validate_event_entries(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    event: &JournalDomainEvent,
+) -> JournalResult<()> {
+    let entries = match event {
+        JournalDomainEvent::TransactionCreated { entries, .. }
+        | JournalDomainEvent::TransactionEntriesModified { entries, .. } => entries,
+        _ => return Ok(()),
+    };
+    let org = event.organization_id();
+    for journal in validate_entries(entries)? {
+        assert_stream_exists(tx, org, Some(journal), journal, StreamType::Journal).await?;
+    }
+    let mut accounts = Vec::new();
+    let mut activities = Vec::new();
+    let mut funds = Vec::new();
+    for entry in &entries.0 {
+        match entry.entry_kind {
+            EntryKind::Account { account_id } => accounts.push(account_id),
+            EntryKind::Activity {
+                activity_id,
+                fund_id,
+            } => {
+                activities.push(activity_id);
+                funds.push(fund_id);
+            }
+        }
+    }
+    accounts.sort_by_key(ToString::to_string);
+    accounts.dedup();
+    activities.sort_by_key(ToString::to_string);
+    activities.dedup();
+    funds.sort_by_key(ToString::to_string);
+    funds.dedup();
+    assert_multiple_streams_exist(tx, org, None, &accounts, StreamType::Account).await?;
+    assert_multiple_streams_exist(tx, org, None, &activities, StreamType::Activity).await?;
+    assert_multiple_streams_exist(tx, org, None, &funds, StreamType::Fund).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::journal::account::AccountId;
+    use prost::Message;
+
+    fn entry(id: i64, journal: JournalId, side: EntrySide, amount: u64) -> TransactionEntry {
+        TransactionEntry {
+            journal_id: journal,
+            entry_id: id,
+            amount,
+            entry_side: side,
+            entry_kind: EntryKind::Account {
+                account_id: AccountId::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn organization_total_cannot_hide_unbalanced_journals() {
+        let a = JournalId::new();
+        let b = JournalId::new();
+        let entries = TransactionEntries(vec![
+            entry(1, a, EntrySide::Debit, 100),
+            entry(2, b, EntrySide::Credit, 100),
+        ]);
+        assert!(matches!(
+            validate_entries(&entries),
+            Err(crate::journal::error::JournalError::TransactionValidation(
+                TransactionValidationError::ImbalancedJournal(_)
+            ))
+        ));
+    }
+
+    #[test]
+    fn independent_journals_balance_and_roundtrip_in_the_same_transaction() {
+        let a = JournalId::new();
+        let b = JournalId::new();
+        let entries = TransactionEntries(vec![
+            entry(1, a, EntrySide::Debit, 100),
+            entry(2, a, EntrySide::Credit, 100),
+            entry(3, b, EntrySide::Debit, 200),
+            entry(4, b, EntrySide::Credit, 200),
+        ]);
+        assert_eq!(validate_entries(&entries).unwrap().len(), 2);
+        let proto = crate::proto::journal::transaction::entry::entry::ProtoTransactionEntries::from(
+            entries.clone(),
+        );
+        let decoded =
+            crate::proto::journal::transaction::entry::entry::ProtoTransactionEntries::decode(
+                proto.encode_to_vec().as_slice(),
+            )
+            .unwrap();
+        assert_eq!(TransactionEntries::try_from(decoded).unwrap(), entries);
+    }
+
+    #[test]
+    fn entries_without_a_journal_are_not_accepted_as_legacy_data() {
+        let proto = crate::proto::journal::transaction::entry::entry::ProtoTransactionEntry::from(
+            entry(1, JournalId::new(), EntrySide::Debit, 100),
+        );
+        let length = proto.journal_id.encoded_len();
+        assert!(length < 128);
+        let mut bytes = proto.encode_to_vec();
+        // Field 5 is last: strip its tag, length, and nested journal message.
+        bytes.truncate(bytes.len() - 2 - length);
+        if let Ok(decoded) =
+            crate::proto::journal::transaction::entry::entry::ProtoTransactionEntry::decode(
+                bytes.as_slice(),
+            )
+        {
+            assert!(TransactionEntry::try_from(decoded).is_err());
+        }
+    }
+
+    #[test]
+    fn empty_duplicate_and_out_of_range_entries_are_rejected() {
+        let journal = JournalId::new();
+        assert!(validate_entries(&TransactionEntries(vec![])).is_err());
+        assert!(
+            validate_entries(&TransactionEntries(vec![
+                entry(1, journal, EntrySide::Debit, 100),
+                entry(1, journal, EntrySide::Credit, 100)
+            ]))
+            .is_err()
+        );
+        assert!(
+            validate_entries(&TransactionEntries(vec![
+                entry(1, journal, EntrySide::Debit, u64::MAX),
+                entry(2, journal, EntrySide::Credit, u64::MAX)
+            ]))
+            .is_err()
+        );
     }
 }

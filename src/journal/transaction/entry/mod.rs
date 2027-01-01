@@ -159,6 +159,7 @@ impl TryFrom<ProtoEntryKind> for EntryKind {
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct TransactionEntry {
+    pub journal_id: crate::journal::JournalId,
     pub entry_id: EntryId,
     pub amount: u64,
     pub entry_side: EntrySide,
@@ -168,6 +169,7 @@ pub struct TransactionEntry {
 impl From<TransactionEntry> for ProtoTransactionEntry {
     fn from(entry: TransactionEntry) -> Self {
         ProtoTransactionEntry {
+            journal_id: entry.journal_id.into(),
             entry_id: entry.entry_id,
             amount: entry.amount,
             entry_side: entry.entry_side as i32,
@@ -180,6 +182,7 @@ impl TryFrom<ProtoTransactionEntry> for TransactionEntry {
     type Error = DecodeError;
     fn try_from(entry: ProtoTransactionEntry) -> Result<Self, Self::Error> {
         Ok(Self {
+            journal_id: entry.journal_id.try_into()?,
             entry_id: entry.entry_id,
             amount: entry.amount,
             entry_side: EntrySide::try_from(entry.entry_side as i8)?,

@@ -245,6 +245,7 @@ pub(crate) mod stream_lock {
         timestamp: Timestamp,
         display_timestamp: Option<Timestamp>,
     ) -> JournalResult<EventId> {
+        crate::journal::transaction::validate_event_entries(tx, &payload).await?;
         let event_action = payload.event_action();
 
         // creation events should go through the `append_creation_event_in_tx` function
@@ -321,13 +322,21 @@ pub(crate) mod stream_lock {
         tx: &mut Transaction<'_, Postgres>,
         events: impl Iterator<Item = (JournalDomainEvent, Authority, Timestamp, Option<Timestamp>)>,
     ) -> JournalResult<(EventId, EventId)> {
+        let events: Vec<_> = events.collect();
+        let transaction_events: Vec<_> = events
+            .iter()
+            .filter_map(|(event, ..)| {
+                matches!(event, JournalDomainEvent::TransactionCreated { .. })
+                    .then_some(event.clone())
+            })
+            .collect();
         use EventType::*;
 
         let mut journal_streams: Vec<(OrganizationId, JournalId)> = Vec::new();
         let mut account_streams: Vec<(OrganizationId, AccountId)> = Vec::new();
         let mut fund_streams: Vec<(OrganizationId, FundId)> = Vec::new();
         let mut activity_streams: Vec<(OrganizationId, ActivityId)> = Vec::new();
-        let mut transaction_streams: Vec<(OrganizationId, JournalId, TransactionId)> = Vec::new();
+        let mut transaction_streams: Vec<(OrganizationId, TransactionId)> = Vec::new();
         let mut party_streams: Vec<(OrganizationId, PartyId)> = Vec::new();
         let mut deposit_streams: HashMap<(OrganizationId, JournalId, DepositId), Version> =
             HashMap::new();
@@ -361,9 +370,6 @@ pub(crate) mod stream_lock {
                         .push((payload.organization_id(), ActivityId(payload.stream_id()))),
                     TransactionCreated => transaction_streams.push((
                         payload.organization_id(),
-                        payload
-                            .journal_id()
-                            .expect("transactions are scoped by journal"),
                         TransactionId(payload.stream_id()),
                     )),
                     FileUploaded => file_streams.push((
@@ -518,13 +524,12 @@ pub(crate) mod stream_lock {
 
         if !transaction_streams.is_empty() {
             let mut transaction_builder: QueryBuilder<Postgres> = QueryBuilder::new(
-                "INSERT INTO transaction_stream (organization_id, journal_id, transaction_id, version, valid) ",
+                "INSERT INTO transaction_stream (organization_id, transaction_id, version, valid) ",
             );
             transaction_builder.push_values(
                 transaction_streams,
-                |mut row, (org_id, journal_id, transaction_id)| {
+                |mut row, (org_id, transaction_id)| {
                     row.push_bind(org_id);
-                    row.push_bind(journal_id);
                     row.push_bind(transaction_id);
                     row.push_bind(0);
                     row.push_bind(true);
@@ -628,6 +633,9 @@ pub(crate) mod stream_lock {
             deposit_builder.build().execute(&mut **tx).await?;
         }
 
+        for event in &transaction_events {
+            crate::journal::transaction::validate_event_entries(tx, event).await?;
+        }
         let mut ids = event_ids.into_iter();
         let first_id = ids
             .next()
@@ -647,6 +655,7 @@ pub(crate) mod stream_lock {
         timestamp: Timestamp,
         display_timestamp: Option<Timestamp>,
     ) -> JournalResult<EventId> {
+        crate::journal::transaction::validate_event_entries(tx, &payload).await?;
         let event_action = payload.event_action();
 
         // creation events should go through the `append_creation_event_in_tx` function

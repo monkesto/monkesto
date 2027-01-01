@@ -80,7 +80,6 @@ pub enum JournalDomainEvent {
 
     TransactionCreated {
         organization_id: OrganizationId,
-        journal_id: JournalId,
         transaction_id: TransactionId,
         entries: TransactionEntries,
         period: FinancialPeriod,
@@ -90,7 +89,6 @@ pub enum JournalDomainEvent {
     TransactionEntriesModified {
         organization_id: OrganizationId,
         transaction_id: TransactionId,
-        journal_id: JournalId,
         entries: TransactionEntries,
     },
 
@@ -403,7 +401,6 @@ impl JournalDomainEvent {
         match self {
             JournalCreated { journal_id, .. }
             | JournalDeleted { journal_id, .. }
-            | TransactionCreated { journal_id, .. }
             | FileUploaded { journal_id, .. }
             | FileDeleted { journal_id, .. }
             | DepositCreated { journal_id, .. }
@@ -416,10 +413,11 @@ impl JournalDomainEvent {
             | DepositSubmitted { journal_id, .. }
             | PaymentCreated { journal_id, .. }
             | ReturnCreated { journal_id, .. }
-            | CancellationCreated { journal_id, .. }
-            | TransactionEntriesModified { journal_id, .. } => Some(*journal_id),
+            | CancellationCreated { journal_id, .. } => Some(*journal_id),
 
-            PartyCreated { .. }
+            TransactionCreated { .. }
+            | TransactionEntriesModified { .. }
+            | PartyCreated { .. }
             | PartyRenamed { .. }
             | AccountCreated { .. }
             | AccountRenamed { .. }
@@ -445,7 +443,6 @@ impl JournalDomainEvent {
 
             TransactionCreated { transaction_id, .. } => **transaction_id,
             TransactionEntriesModified { transaction_id, .. } => **transaction_id,
-
             FileUploaded { file_id, .. } | FileDeleted { file_id, .. } => **file_id,
 
             PartyCreated { party_id, .. } | PartyRenamed { party_id, .. } => **party_id,
@@ -553,14 +550,13 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
             JournalDomainEvent::TransactionCreated {
                 organization_id,
                 transaction_id,
-                journal_id,
                 period,
                 entries,
                 memo,
             } => JournalDomainEventType::TransactionCreated(ProtoTransactionCreated {
                 organization_id: organization_id.into(),
                 transaction_id: transaction_id.into(),
-                journal_id: journal_id.into(),
+
                 financial_period: period as i32,
                 memo: memo.map(|memo| memo.into()),
                 entries: entries.into(),
@@ -776,13 +772,12 @@ impl From<JournalDomainEvent> for ProtoJournalDomainEvent {
             JournalDomainEvent::TransactionEntriesModified {
                 organization_id,
                 transaction_id,
-                journal_id,
                 entries,
             } => JournalDomainEventType::TransactionEntriesModified(
                 ProtoTransactionEntriesModified {
                     organization_id: organization_id.into(),
                     transaction_id: transaction_id.into(),
-                    journal_id: journal_id.into(),
+
                     entries: entries.into(),
                 },
             ),
@@ -853,7 +848,7 @@ impl JournalDomainEvent {
                 JournalDomainEvent::TransactionCreated {
                     organization_id: ev.organization_id.try_into()?,
                     transaction_id: ev.transaction_id.try_into()?,
-                    journal_id: ev.journal_id.try_into()?,
+
                     period: (ev.financial_period as i8).try_into()?,
                     entries: ev.entries.try_into()?,
                     memo: ev.memo.map(|m| m.try_into()).transpose()?,
@@ -1018,7 +1013,7 @@ impl JournalDomainEvent {
                 JournalDomainEvent::TransactionEntriesModified {
                     organization_id: ev.organization_id.try_into()?,
                     transaction_id: ev.transaction_id.try_into()?,
-                    journal_id: ev.journal_id.try_into()?,
+
                     entries: ev.entries.try_into()?,
                 }
             }

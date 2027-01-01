@@ -24,6 +24,8 @@ pub enum TransactionValidationError {
     NegativeEntryAmount(String),
     #[error("Imbalanced transaction")]
     ImbalancedTransaction,
+    #[error("Journal {0} is not balanced")]
+    ImbalancedJournal(crate::journal::JournalId),
     #[error(transparent)]
     Memo(#[from] MemoError),
 }
@@ -39,6 +41,7 @@ impl IntoResponse for TransactionValidationError {
             PartialCentValue(_) => "Entry amounts must be in whole cents",
             OutOfRange(_) => "An entry amount is too large",
             NegativeEntryAmount(_) => "All entry amounts must be positive",
+            ImbalancedJournal(_) => "Each journal must balance independently.",
             ImbalancedTransaction => "The transaction is not balanced.",
             Memo(_) => "Memos must be at most 100 characters",
             EntryIdCollision(_) => "Multiple entries had the same id",

@@ -816,6 +816,7 @@ impl JournalService {
             let mut entry_id = 0;
 
             entries.push(TransactionEntry {
+                journal_id,
                 entry_id,
                 amount: deposit_total.unsigned_abs(),
                 entry_side: EntrySide::Debit,
@@ -826,6 +827,7 @@ impl JournalService {
                 if amount != 0 {
                     entry_id += 1;
                     entries.push(TransactionEntry {
+                        journal_id,
                         entry_id,
                         amount: amount.unsigned_abs(),
                         entry_side: EntrySide::Credit,
@@ -851,7 +853,7 @@ impl JournalService {
             let tx_handle = get_stream_handle(
                 &mut tx,
                 org_id,
-                Some(journal_id),
+                None,
                 transaction_id,
                 StreamType::Transaction,
             )
@@ -867,7 +869,6 @@ impl JournalService {
                 JournalDomainEvent::TransactionEntriesModified {
                     organization_id: org_id,
                     transaction_id,
-                    journal_id,
                     entries: TransactionEntries(entries),
                 },
                 authority,
@@ -881,7 +882,6 @@ impl JournalService {
                 JournalDomainEvent::TransactionCreated {
                     organization_id: org_id,
                     transaction_id,
-                    journal_id,
                     entries: TransactionEntries(entries),
                     period: FinancialPeriod::try_from(date.month() as i8)?,
                     memo: Some(Memo::try_new(format!(

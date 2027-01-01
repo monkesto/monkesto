@@ -76,6 +76,7 @@ impl JournalService {
             payment_sum += line.amount;
 
             transaction_entries.push(TransactionEntry {
+                journal_id,
                 entry_id,
                 amount: line.amount.unsigned_abs(),
                 entry_side: EntrySide::Debit,
@@ -89,6 +90,7 @@ impl JournalService {
         }
 
         transaction_entries.push(TransactionEntry {
+            journal_id,
             entry_id,
             amount: payment_sum.unsigned_abs(),
             entry_side: EntrySide::Credit,
@@ -120,7 +122,6 @@ impl JournalService {
             JournalDomainEvent::TransactionCreated {
                 organization_id: org_id,
                 transaction_id,
-                journal_id,
                 entries: TransactionEntries(transaction_entries),
                 period: FinancialPeriod::try_from(date.month() as i8)?,
                 memo: Some(Memo::try_new(format!(

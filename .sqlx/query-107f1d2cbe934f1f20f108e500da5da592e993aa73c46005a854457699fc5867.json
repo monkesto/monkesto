@@ -1,0 +1,55 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT t.id as \"transaction_id: TransactionId\", t.memo as \"memo: Memo\", t.entries as \"entries: TransactionEntries\", e.authority as \"authority: Authority\", e.timestamp as \"timestamp: Timestamp\", e.display_timestamp as \"display_timestamp: Timestamp\"\n            FROM transactions t\n            INNER JOIN journal_events e\n                ON e.organization_id = t.organization_id AND e.stream_id = t.id AND e.stream_type = $2 AND e.event_type = $3\n            WHERE t.organization_id = $4 AND EXISTS (SELECT FROM transaction_entries te WHERE te.organization_id = t.organization_id AND te.transaction_id = t.id AND te.journal_id = $1)\n            ORDER BY COALESCE(e.display_timestamp, e.timestamp) DESC\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "transaction_id: TransactionId",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "memo: Memo",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "entries: TransactionEntries",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 3,
+        "name": "authority: Authority",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 4,
+        "name": "timestamp: Timestamp",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "display_timestamp: Timestamp",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int2",
+        "Int2",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "107f1d2cbe934f1f20f108e500da5da592e993aa73c46005a854457699fc5867"
+}

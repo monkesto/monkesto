@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT journal_id AS \"journal_id!\", balance::bigint AS \"balance!\" FROM journal_account_balances WHERE organization_id=$1 AND account_id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "journal_id!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "balance!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      null
+    ]
+  },
+  "hash": "63af6c4e14135caee1f4be4b23ec21bd8465a8e0b5b7eec9e215367db24aa0b4"
+}

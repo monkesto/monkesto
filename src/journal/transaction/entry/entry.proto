@@ -20,6 +20,7 @@ message ProtoTransactionEntry {
   required uint64 amount = 2;
   required int32 entry_side = 3;
   required ProtoEntryKind entry_kind = 4;
+  required id.ident.ProtoIdent journal_id = 5;
 }
 
 message ProtoTransactionEntries {

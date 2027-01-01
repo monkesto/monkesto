@@ -172,7 +172,12 @@ impl EventBuilder {
                     i128::from(amount),
                 )
             };
-            entries.push(entry(entry_kind, signed_amount, entries.len()));
+            entries.push(entry(
+                self.journal_id,
+                entry_kind,
+                signed_amount,
+                entries.len(),
+            ));
         }
         if difference != 0 {
             return Err(JewelImportError::InvalidData(format!(
@@ -188,7 +193,6 @@ impl EventBuilder {
             JournalDomainEvent::TransactionCreated {
                 transaction_id: transaction_id.unwrap_or_default(),
                 organization_id: self.organization_id,
-                journal_id: self.journal_id,
                 period,
                 memo: Some(Memo::try_new(memo.to_owned())?),
                 entries: TransactionEntries(entries),
@@ -323,8 +327,14 @@ impl EventBuilder {
     }
 }
 
-fn entry(entry_kind: EntryKind, amount: i128, index: usize) -> TransactionEntry {
+fn entry(
+    journal_id: JournalId,
+    entry_kind: EntryKind,
+    amount: i128,
+    index: usize,
+) -> TransactionEntry {
     TransactionEntry {
+        journal_id,
         entry_id: index as i64,
         amount: amount.unsigned_abs() as u64,
         entry_kind,
@@ -1155,7 +1165,8 @@ mod tests {
                 crate::journal::service::StreamType::Account
                 | crate::journal::service::StreamType::Activity
                 | crate::journal::service::StreamType::Fund
-                | crate::journal::service::StreamType::Party => None,
+                | crate::journal::service::StreamType::Party
+                | crate::journal::service::StreamType::Transaction => None,
                 _ => Some(journal_id),
             };
             assert_eq!(decoded.journal_id(), expected_journal_id);
@@ -1180,6 +1191,7 @@ mod tests {
                     .sum();
                 assert_eq!(net, 0, "unbalanced transaction for {}", memo.as_ref());
                 for entry in entries.iter() {
+                    assert_eq!(entry.journal_id, journal_id);
                     let amount = i64::try_from(entry.amount).expect("fixture amount");
                     let credit_amount = if entry.entry_side == EntrySide::Credit {
                         amount

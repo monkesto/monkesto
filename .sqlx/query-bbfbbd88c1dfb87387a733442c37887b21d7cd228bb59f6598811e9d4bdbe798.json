@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO accounts (organization_id,id,name,account_type,balance) VALUES ($1,$2,'Account',1,0)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bbfbbd88c1dfb87387a733442c37887b21d7cd228bb59f6598811e9d4bdbe798"
+}

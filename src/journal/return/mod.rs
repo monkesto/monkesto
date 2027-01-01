@@ -297,6 +297,7 @@ impl JournalService {
 
             // bank account
             entries.push(TransactionEntry {
+                journal_id,
                 entry_id,
                 amount: reversed_instrument.amount.unsigned_abs(),
                 entry_side: EntrySide::Credit,
@@ -310,6 +311,7 @@ impl JournalService {
                 if amount != 0 {
                     entry_id += 1;
                     entries.push(TransactionEntry {
+                        journal_id,
                         entry_id,
                         amount: amount.unsigned_abs(),
                         entry_side: EntrySide::Debit,
@@ -329,7 +331,6 @@ impl JournalService {
             JournalDomainEvent::TransactionCreated {
                 organization_id: org_id,
                 transaction_id,
-                journal_id,
                 entries: TransactionEntries(transaction_entries),
                 period: FinancialPeriod::try_from(date.month() as i8)?,
                 memo: Some(Memo::try_new(format!(
