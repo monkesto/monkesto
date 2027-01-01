@@ -1,3 +1,4 @@
+mod discovery;
 use crate::{
     AppState,
     authn::AuthSession,
@@ -24,6 +25,9 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) fn router(shutdown: CancellationToken, site_root: &str) -> Router<AppState> {
     Router::new()
+        .merge(discovery::router(shutdown.clone()))
+        .route("/journal-next/", get(picker))
+        .route("/journal-next/session", get(session_status))
         .route("/journal-next/{org_id}/journal/", get(page).post(create))
         .route("/journal-next/{org_id}/journal/events", get(events))
         .route(
@@ -276,4 +280,30 @@ mod tests {
         );
         assert_eq!(access_revision(&[(4, event)], OrganizationId::new()), 0);
     }
+}
+
+async fn picker(session: AuthSession) -> axum::response::Response {
+    if session.user.is_none() {
+        return (
+            [(header::CACHE_CONTROL, "private, no-store")],
+            axum::response::Redirect::to("/signin?next=%2Fjournal-next%2F"),
+        )
+            .into_response();
+    }
+    (
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Html(include_str!("bootstrap.html")),
+    )
+        .into_response()
+}
+
+async fn session_status(session: AuthSession) -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "private, no-store")],
+        if session.user.is_some() {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::UNAUTHORIZED
+        },
+    )
 }

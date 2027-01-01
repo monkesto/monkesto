@@ -238,6 +238,11 @@ Run `npm run test:expense` for the Expense discovery reducer tests.
 
 ### Journal frontend preview
 
+Open `/journal-next/` to choose an organization with Journal read access.
+Its `/journal-next/organizations/events` feed replays authorized organization
+history and resets when membership changes. The picker never grants access;
+organization pages and actions check permissions independently.
+
 Open `/journal-next/{organization_id}/journal/` to list and create journals.
 The existing `/journal/` routes remain available. Organization members and admins
 can read and create journals; global admin status alone grants no access.

@@ -77,6 +77,7 @@ export function JournalApp(handle: Handle<{ organizationId: string }>) {
     connect(); handle.signal.addEventListener("abort", () => source?.close(), { once: true });
   });
   return () => <main className="mx-auto max-w-2xl space-y-6 p-6">
+    <a href="/journal-next/" className="underline">Switch organization</a>
     <h1 className="text-2xl font-semibold">Monkesto Journal</h1>
     {status && <p role="status">{status}</p>}
     {!loading && !status && (journals.size === 0 ? <p>No journals yet.</p> : <ul className="space-y-2">{[...journals].sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => <li key={id}>{name}</li>)}</ul>)}
