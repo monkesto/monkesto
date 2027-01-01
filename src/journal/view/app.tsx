@@ -2,12 +2,14 @@ import { fromJsonString } from "@bufbuild/protobuf";
 import { on } from "@remix-run/component";
 import type { Handle } from "@remix-run/component";
 import { JournalEventSchema } from "../../../target/proto/monkesto/journal/journal_pb";
+import { OrganizationLayout } from "./layout";
 import { applyJournalEvent } from "./state";
 
 export function JournalApp(handle: Handle<{ organizationId: string }>) {
   const props = handle.props;
   const path = `/journal-next/${encodeURIComponent(props.organizationId)}/journal/`;
   const journals = new Map<string, string>();
+  let organizationName: string | undefined;
   let source: EventSource | undefined;
   let loading = true;
   let canCreate = false;
@@ -15,7 +17,7 @@ export function JournalApp(handle: Handle<{ organizationId: string }>) {
   let status = "Loading journals…";
   let error = "";
   function clear(message: string) {
-    journals.clear(); canCreate = false; loading = true; status = message; handle.update();
+    organizationName = undefined; journals.clear(); canCreate = false; loading = true; status = message; handle.update();
   }
   function signin() {
     location.replace(`/signin?next=${encodeURIComponent(location.pathname)}`);
@@ -31,6 +33,15 @@ export function JournalApp(handle: Handle<{ organizationId: string }>) {
       feed.close(); clear("You no longer have access to these journals."); loading = false; handle.update();
     });
     feed.addEventListener("session-ended", () => { feed.close(); clear("Sign in to continue."); signin(); });
+    feed.addEventListener("organization", raw => {
+      try {
+        const context = JSON.parse((raw as MessageEvent<string>).data);
+        if (context.id !== props.organizationId || typeof context.name !== "string") throw new Error("Invalid organization");
+        organizationName = context.name; handle.update();
+      } catch {
+        feed.close(); clear("Could not read organization. Reload to try again."); loading = false; handle.update();
+      }
+    });
     feed.addEventListener("capabilities", raw => {
       canCreate = JSON.parse((raw as MessageEvent<string>).data).canCreate === true; handle.update();
     });
@@ -76,9 +87,8 @@ export function JournalApp(handle: Handle<{ organizationId: string }>) {
     if (handle.signal.aborted) return;
     connect(); handle.signal.addEventListener("abort", () => source?.close(), { once: true });
   });
-  return () => <main className="mx-auto max-w-2xl space-y-6 p-6">
-    <a href="/journal-next/" className="underline">Switch organization</a>
-    <h1 className="text-2xl font-semibold">Monkesto Journal</h1>
+  return () => <OrganizationLayout organizationId={props.organizationId} organizationName={organizationName} section="journals">
+    <h1 className="text-2xl font-semibold">Journals</h1>
     {status && <p role="status">{status}</p>}
     {!loading && !status && (journals.size === 0 ? <p>No journals yet.</p> : <ul className="space-y-2">{[...journals].sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => <li key={id}>{name}</li>)}</ul>)}
     {canCreate && !loading && <form mix={submit} className="space-y-3">
@@ -87,5 +97,5 @@ export function JournalApp(handle: Handle<{ organizationId: string }>) {
       <button type="submit" disabled={submitting} className="rounded bg-indigo-600 px-4 py-2 text-white disabled:opacity-50">{submitting ? "Creating…" : "Create journal"}</button>
     </form>}
     {error && <p role="alert">{error}</p>}
-  </main>;
+  </OrganizationLayout>;
 }

@@ -196,6 +196,7 @@ async fn events(
         let initial_revision = revision(&state, org, user.id).await?;
         let mut cursor = 0i64;
         let mut replaying = true;
+        let mut context_sent = false;
         loop {
             match access(&state, org, user.id, Permissions::READ).await {
                 Ok(()) => {},
@@ -204,6 +205,11 @@ async fn events(
             }
             if revision(&state, org, user.id).await? != initial_revision {
                 yield Event::default().event("reset").data("{}"); break;
+            }
+            if !context_sent {
+                let organization = state.organization_service.get_organization(org).await?;
+                yield Event::default().event("organization").json_data(serde_json::json!({"id": org.to_string(), "name": organization.name.to_string()}))?;
+                context_sent = true;
             }
             let rows = sqlx::query!(r#"SELECT event_id, payload as "payload: JournalDomainEvent" FROM journal_events WHERE organization_id = $1 AND stream_type = 1 AND event_id > $2 ORDER BY event_id LIMIT 64"#, org.to_string(), cursor)
                 .fetch_all(state.journal_service.pool()).await?;
