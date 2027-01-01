@@ -17,3 +17,12 @@ export function applyAccountEvent(accounts: Map<string, Account>, event: Journal
     case "accountDeleted": accounts.delete(event.accountId); break;
   }
 }
+
+export type Activity = { name: string; kind: number };
+export function applyActivityEvent(activities: Map<string, Activity>, event: JournalEvent): void {
+  if (event.change.case === "activityCreated") activities.set(event.activityId, { name: event.change.value.name, kind: event.change.value.kind });
+}
+
+export function applyFundEvent(funds: Map<string, string>, event: JournalEvent): void {
+  if (event.change.case === "fundCreated") funds.set(event.fundId, event.change.value.name);
+}

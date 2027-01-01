@@ -261,3 +261,11 @@ Accounts are managed at `/journal-next/{organization_id}/account/` with a name
 and Asset or Liability type. The Journal frontend owns one organization feed
 and retains it when switching between Journals and Accounts, including browser
 back/forward navigation. The organization-management app is unchanged.
+
+Activities are managed at `/journal-next/{organization_id}/activity/` with a name
+and Income or Expense kind. `ActivityCreated` shares the organization feed with
+journal and account events. Balances and activity editing are outside this view.
+
+Funds are managed at `/journal-next/{organization_id}/fund/` with a required
+name. `FundCreated` joins the same organization feed; fund balances and editing
+are outside this view.

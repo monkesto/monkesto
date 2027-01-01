@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT event_id, payload as \"payload: JournalDomainEvent\" FROM journal_events WHERE organization_id = $1 AND stream_type IN (1, 2) AND event_id > $2 ORDER BY event_id LIMIT 64",
+  "query": "SELECT event_id, payload as \"payload: JournalDomainEvent\" FROM journal_events WHERE organization_id = $1 AND stream_type IN (1, 2, 3, 4) AND event_id > $2 ORDER BY event_id LIMIT 64",
   "describe": {
     "columns": [
       {
@@ -25,5 +25,5 @@
       false
     ]
   },
-  "hash": "f843c30f289f99a21ed86df9cdbc752cb765ae04bd0394e806edca0ced343848"
+  "hash": "cc1a1073bd117c22dc5f8f44e2a60e0d59f13402a58d9f6f2eac517d9bb61b0b"
 }

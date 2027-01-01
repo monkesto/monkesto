@@ -4,12 +4,16 @@ message JournalEvent {
   string organization_id = 1;
   string journal_id = 2;
   string account_id = 5;
+  string activity_id = 9;
+  string fund_id = 11;
   oneof change {
     JournalCreated created = 3;
     JournalDeleted deleted = 4;
     AccountCreated account_created = 6;
     AccountRenamed account_renamed = 7;
     AccountDeleted account_deleted = 8;
+    ActivityCreated activity_created = 10;
+    FundCreated fund_created = 12;
   }
 }
 message JournalCreated { string name = 1; }
@@ -18,3 +22,7 @@ message JournalDeleted {}
 message AccountCreated { string name = 1; int32 account_type = 2; }
 message AccountRenamed { string name = 1; }
 message AccountDeleted {}
+
+message ActivityCreated { string name = 1; int32 kind = 2; }
+
+message FundCreated { string name = 1; }

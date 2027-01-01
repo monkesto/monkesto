@@ -38,3 +38,24 @@ test("interleaved account history preserves types and journal state", () => {
 test("incomplete account history is rejected", () => {
   assert.throws(() => applyAccountEvent(new Map(), accountEvent("a", "accountRenamed", { name: "Bank" })), /Incomplete/);
 });
+
+import { applyActivityEvent } from "../src/journal/view/state.ts";
+test("activity replay retains Income zero and Expense one without duplicates", () => {
+  const activities = new Map();
+  const income = { activityId: "income", change: { case: "activityCreated", value: { name: "Donations", kind: 0 } } };
+  applyActivityEvent(activities, income);
+  applyActivityEvent(activities, income);
+  applyActivityEvent(activities, { activityId: "expense", change: { case: "activityCreated", value: { name: "Supplies", kind: 1 } } });
+  applyActivityEvent(activities, event("j", "created", { name: "Books" }));
+  assert.deepEqual([...activities], [["income", { name: "Donations", kind: 0 }], ["expense", { name: "Supplies", kind: 1 }]]);
+});
+
+import { applyFundEvent } from "../src/journal/view/state.ts";
+test("fund replay uses IDs so repeated events and duplicate names stay correct", () => {
+  const funds = new Map();
+  const first = { fundId: "a", change: { case: "fundCreated", value: { name: "Building" } } };
+  applyFundEvent(funds, first); applyFundEvent(funds, first);
+  applyFundEvent(funds, { ...first, fundId: "b" });
+  applyFundEvent(funds, event("j", "created", { name: "Books" }));
+  assert.deepEqual([...funds], [["a", "Building"], ["b", "Building"]]);
+});

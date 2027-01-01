@@ -1,7 +1,7 @@
 import { on } from "@remix-run/component";
 import type { Handle, RemixNode } from "@remix-run/component";
 
-type Props = { organizationId: string; organizationName?: string; section: "journal" | "account"; navigate: (section: "journal" | "account") => void; children: RemixNode };
+type Props = { organizationId: string; organizationName?: string; section: "journal" | "account" | "activity" | "fund"; navigate: (section: "journal" | "account" | "activity" | "fund") => void; children: RemixNode };
 
 export function OrganizationLayout(handle: Handle<Props>) {
   return () => {
@@ -14,8 +14,8 @@ export function OrganizationLayout(handle: Handle<Props>) {
       </div>
       <a href="/journal-next/" className="text-sm font-medium text-indigo-600 underline dark:text-indigo-400">Switch organization</a>
     </header>
-    <nav aria-label="Organization sections" className="flex gap-4 border-b border-gray-200 dark:border-gray-700">
-      {([['journal', 'Journals'], ['account', 'Accounts']] as const).map(([section, label]) => <a key={section} href={`/journal-next/${encodeURIComponent(props.organizationId)}/${section}/`} aria-current={props.section === section ? "page" : undefined} mix={on<HTMLAnchorElement, "click">("click", event => {
+    <nav aria-label="Organization sections" className="flex flex-wrap gap-4 border-b border-gray-200 dark:border-gray-700">
+      {([['journal', 'Journals'], ['account', 'Accounts'], ['activity', 'Activities'], ['fund', 'Funds']] as const).map(([section, label]) => <a key={section} href={`/journal-next/${encodeURIComponent(props.organizationId)}/${section}/`} aria-current={props.section === section ? "page" : undefined} mix={on<HTMLAnchorElement, "click">("click", event => {
         if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault(); props.navigate(section);
       })} className={`border-b-2 px-1 pb-3 font-medium ${props.section === section ? "border-indigo-600 text-indigo-600 dark:text-indigo-400" : "border-transparent text-gray-600 dark:text-gray-400"}`}>{label}</a>)}
