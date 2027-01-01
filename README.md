@@ -248,7 +248,7 @@ The existing `/journal/` routes remain available. Organization members and admin
 can read and create journals; global admin status alone grants no access.
 
 `npm run build:journal` builds the preview bundle. Its SSE feed at
-`/journal-next/{organization_id}/journal/events` replays journal creation and
+`/journal-next/{organization_id}/events` replays journal and account creation, rename, and
 deletion events from zero on each connection, then sends `replayed`. A membership
 revision change sends `reset`; lost access sends `access-ended`. The shared
 session guard sends `session-ended` on logout or expiry. The client clears its
@@ -256,3 +256,8 @@ state on each of these controls and reconnects only for `reset` or network loss.
 No journal state or event cursor is persisted in the browser.
 
 Run `node --test scripts/journal-state.test.mjs` for the journal reducer tests.
+
+Accounts are managed at `/journal-next/{organization_id}/account/` with a name
+and Asset or Liability type. The Journal frontend owns one organization feed
+and retains it when switching between Journals and Accounts, including browser
+back/forward navigation. The organization-management app is unchanged.

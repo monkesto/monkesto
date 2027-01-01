@@ -19,3 +19,22 @@ test("repeated events do not duplicate journals", () => {
   applyJournalEvent(journals, event("a", "deleted"));
   assert.equal(journals.size, 0);
 });
+
+import { applyAccountEvent } from "../src/journal/view/state.ts";
+const accountEvent = (accountId, kind, value = {}) => ({ accountId, change: { case: kind, value } });
+test("interleaved account history preserves types and journal state", () => {
+  const journals = new Map();
+  const accounts = new Map();
+  for (const change of [
+    event("j", "created", { name: "Books" }),
+    accountEvent("a", "accountCreated", { name: "Bank", accountType: 1 }),
+    accountEvent("b", "accountCreated", { name: "Payable", accountType: 2 }),
+    accountEvent("a", "accountRenamed", { name: "Checking" }),
+    accountEvent("b", "accountDeleted"),
+  ]) { applyJournalEvent(journals, change); applyAccountEvent(accounts, change); }
+  assert.deepEqual([...journals], [["j", "Books"]]);
+  assert.deepEqual([...accounts], [["a", { name: "Checking", accountType: 1 }]]);
+});
+test("incomplete account history is rejected", () => {
+  assert.throws(() => applyAccountEvent(new Map(), accountEvent("a", "accountRenamed", { name: "Bank" })), /Incomplete/);
+});

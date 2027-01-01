@@ -29,7 +29,11 @@ pub(crate) fn router(shutdown: CancellationToken, site_root: &str) -> Router<App
         .route("/journal-next/", get(picker))
         .route("/journal-next/session", get(session_status))
         .route("/journal-next/{org_id}/journal/", get(page).post(create))
-        .route("/journal-next/{org_id}/journal/events", get(events))
+        .route("/journal-next/{org_id}/events", get(events))
+        .route(
+            "/journal-next/{org_id}/account/",
+            get(page).post(create_account),
+        )
         .route(
             "/journal-next/client.js",
             axum::routing::get_service(tower_http::services::ServeFile::new(
@@ -68,9 +72,10 @@ async fn page(
     session: AuthSession,
     State(state): State<AppState>,
     Path(raw): Path<String>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
 ) -> axum::response::Response {
     let Some(user) = session.user else {
-        let next = format!("/journal-next/{raw}/journal/");
+        let next = uri.path().to_owned();
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("next", &next)
             .finish();
@@ -211,7 +216,7 @@ async fn events(
                 yield Event::default().event("organization").json_data(serde_json::json!({"id": org.to_string(), "name": organization.name.to_string()}))?;
                 context_sent = true;
             }
-            let rows = sqlx::query!(r#"SELECT event_id, payload as "payload: JournalDomainEvent" FROM journal_events WHERE organization_id = $1 AND stream_type = 1 AND event_id > $2 ORDER BY event_id LIMIT 64"#, org.to_string(), cursor)
+            let rows = sqlx::query!(r#"SELECT event_id, payload as "payload: JournalDomainEvent" FROM journal_events WHERE organization_id = $1 AND stream_type IN (1, 2) AND event_id > $2 ORDER BY event_id LIMIT 64"#, org.to_string(), cursor)
                 .fetch_all(state.journal_service.pool()).await?;
             let count = rows.len();
             for row in rows {
@@ -224,13 +229,16 @@ async fn events(
                 }
                 cursor = row.event_id;
                 let event = row.payload;
-                use crate::monkesto::journal::{JournalEvent, JournalCreated, JournalDeleted, journal_event::Change};
-                let (id, kind, change) = match event {
-                    JournalDomainEvent::JournalCreated { journal_id, name, .. } => (journal_id, "JournalCreated", Change::Created(JournalCreated { name: name.to_string() })),
-                    JournalDomainEvent::JournalDeleted { journal_id, .. } => (journal_id, "JournalDeleted", Change::Deleted(JournalDeleted {})),
+                use crate::monkesto::journal::{JournalEvent, JournalCreated, JournalDeleted, AccountCreated, AccountRenamed, AccountDeleted, journal_event::Change};
+                let (id, account_id, kind, change) = match event {
+                    JournalDomainEvent::JournalCreated { journal_id, name, .. } => (journal_id.to_string(), String::new(), "JournalCreated", Change::Created(JournalCreated { name: name.to_string() })),
+                    JournalDomainEvent::JournalDeleted { journal_id, .. } => (journal_id.to_string(), String::new(), "JournalDeleted", Change::Deleted(JournalDeleted {})),
+                    JournalDomainEvent::AccountCreated { account_id, name, account_type, .. } => (String::new(), account_id.to_string(), "AccountCreated", Change::AccountCreated(AccountCreated { name: name.to_string(), account_type: account_type as i32 })),
+                    JournalDomainEvent::AccountRenamed { account_id, name, .. } => (String::new(), account_id.to_string(), "AccountRenamed", Change::AccountRenamed(AccountRenamed { name: name.to_string() })),
+                    JournalDomainEvent::AccountDeleted { account_id, .. } => (String::new(), account_id.to_string(), "AccountDeleted", Change::AccountDeleted(AccountDeleted {})),
                     _ => continue,
                 };
-                let message = JournalEvent { organization_id: org.to_string(), journal_id: id.to_string(), change: Some(change) };
+                let message = JournalEvent { organization_id: org.to_string(), journal_id: id, account_id, change: Some(change) };
                 let mut payload = prost_reflect::DynamicMessage::new(descriptor.clone());
                 payload.transcode_from(&message)?;
                 yield Event::default().event(kind).json_data(payload)?;
@@ -312,4 +320,41 @@ async fn session_status(session: AuthSession) -> impl IntoResponse {
             StatusCode::UNAUTHORIZED
         },
     )
+}
+
+#[derive(Deserialize)]
+struct CreateAccount {
+    name: String,
+    account_type: i8,
+}
+
+async fn create_account(
+    session: AuthSession,
+    State(state): State<AppState>,
+    Path(raw): Path<String>,
+    Json(form): Json<CreateAccount>,
+) -> Result<StatusCode, StatusCode> {
+    use crate::journal::account::{AccountId, AccountType};
+    let user = session.user.ok_or(StatusCode::UNAUTHORIZED)?;
+    let org = raw.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+    access(&state, org, user.id, Permissions::CREATE).await?;
+    let name = Name::try_new(form.name.trim().to_owned()).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let account_type =
+        AccountType::try_from(form.account_type).map_err(|_| StatusCode::BAD_REQUEST)?;
+    state
+        .journal_service
+        .create_account(
+            org,
+            AccountId::new(),
+            name,
+            account_type,
+            Authority::Direct(Actor::User(user.id)),
+            DefaultTimeProvider.get_time(),
+        )
+        .await
+        .map_err(|error| {
+            crate::tracing::warn!(%error, "account creation failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    Ok(StatusCode::CREATED)
 }

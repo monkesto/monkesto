@@ -3,10 +3,18 @@ package monkesto.journal;
 message JournalEvent {
   string organization_id = 1;
   string journal_id = 2;
+  string account_id = 5;
   oneof change {
     JournalCreated created = 3;
     JournalDeleted deleted = 4;
+    AccountCreated account_created = 6;
+    AccountRenamed account_renamed = 7;
+    AccountDeleted account_deleted = 8;
   }
 }
 message JournalCreated { string name = 1; }
 message JournalDeleted {}
+
+message AccountCreated { string name = 1; int32 account_type = 2; }
+message AccountRenamed { string name = 1; }
+message AccountDeleted {}
