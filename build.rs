@@ -21,6 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "src/journal/deposit/deposit.proto",
                 "src/journal/return/return.proto",
                 "proto/monkesto/expense/expense.proto",
+                "proto/monkesto/journal/journal.proto",
                 "proto/monkesto/organization/organization.proto",
                 "src/expense/event/storage.proto",
                 "src/organization/event/storage.proto",

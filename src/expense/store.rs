@@ -38,7 +38,8 @@ pub async fn open(database: &PgPool) -> Result<ExpenseEventStore, StoreError> {
         .connect_with(database.connect_options().as_ref().clone())
         .await?;
 
-    let store = PgEventStore::try_new(pool, Prost::default()).await?;
+    let store = PgEventStore::try_new(pool.clone(), Prost::default()).await?;
+    crate::event_store::stabilize_epoch(&pool).await?;
     let mut tx = database.begin().await?;
     sqlx::raw_sql(include_str!("review_email.sql"))
         .execute(&mut *tx)

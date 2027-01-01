@@ -149,6 +149,13 @@ cargo sqlx prepare -- --tests
 
 The queries name their application schemas directly. The standard PostgreSQL search path works for preparation.
 
+The Disintegrate stores mark `event_store_current_epoch()` as `STABLE` after
+initialization so a stream's checkpoint and event rows share one PostgreSQL
+statement snapshot. This prevents concurrent commits from being skipped during
+replay. The PostgreSQL regression test can be run with a development
+`DATABASE_URL` using `cargo test event_store::tests -- --ignored` (it creates a
+disposable test database).
+
 ## pre-commit hooks
 `scripts/pre-commit.sh` contains several important steps that correspond with the github CI:
 
@@ -228,3 +235,19 @@ retries failed deliveries independently of the expense command.
 Global admin status alone does not grant access.
 
 Run `npm run test:expense` for the Expense discovery reducer tests.
+
+### Journal frontend preview
+
+Open `/journal-next/{organization_id}/journal/` to list and create journals.
+The existing `/journal/` routes remain available. Organization members and admins
+can read and create journals; global admin status alone grants no access.
+
+`npm run build:journal` builds the preview bundle. Its SSE feed at
+`/journal-next/{organization_id}/journal/events` replays journal creation and
+deletion events from zero on each connection, then sends `replayed`. A membership
+revision change sends `reset`; lost access sends `access-ended`. The shared
+session guard sends `session-ended` on logout or expiry. The client clears its
+state on each of these controls and reconnects only for `reset` or network loss.
+No journal state or event cursor is persisted in the browser.
+
+Run `node --test scripts/journal-state.test.mjs` for the journal reducer tests.

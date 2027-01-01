@@ -19,6 +19,7 @@ mod r#return;
 pub mod service;
 pub mod transaction;
 pub(crate) mod ui;
+pub(crate) mod view;
 pub mod views;
 
 use crate::id::Ident;

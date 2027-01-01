@@ -1,0 +1,279 @@
+use crate::{
+    AppState,
+    authn::AuthSession,
+    authority::{Actor, Authority},
+    journal::{JournalId, Permissions, event::JournalDomainEvent},
+    name::Name,
+    organization::{OrganizationId, event::OrganizationEvent},
+    time::{DefaultTimeProvider, TimeProvider},
+};
+use axum::{
+    BoxError, Json, Router,
+    extract::{Extension, Path, State},
+    http::{StatusCode, header},
+    response::{
+        Html, IntoResponse,
+        sse::{Event, KeepAlive, Sse},
+    },
+    routing::get,
+};
+use futures_util::StreamExt;
+use serde::Deserialize;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+pub(crate) fn router(shutdown: CancellationToken, site_root: &str) -> Router<AppState> {
+    Router::new()
+        .route("/journal-next/{org_id}/journal/", get(page).post(create))
+        .route("/journal-next/{org_id}/journal/events", get(events))
+        .route(
+            "/journal-next/client.js",
+            axum::routing::get_service(tower_http::services::ServeFile::new(
+                std::path::Path::new(site_root).join("journal/client.js"),
+            ))
+            .layer(axum::middleware::map_response(crate::require_revalidation)),
+        )
+        .layer(Extension(shutdown))
+}
+
+async fn access(
+    state: &AppState,
+    org: OrganizationId,
+    user: crate::authn::UserId,
+    permission: Permissions,
+) -> Result<(), StatusCode> {
+    state
+        .journal_service
+        .validate_permissions(org, Authority::Direct(Actor::User(user)), permission)
+        .await
+        .map_err(|error| {
+            use crate::journal::error::JournalError;
+            match error {
+                JournalError::Permissions(_) | JournalError::Organization(_) => {
+                    StatusCode::FORBIDDEN
+                }
+                _ => {
+                    crate::tracing::warn!(%error, "journal access check failed");
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
+            }
+        })
+}
+
+async fn page(
+    session: AuthSession,
+    State(state): State<AppState>,
+    Path(raw): Path<String>,
+) -> axum::response::Response {
+    let Some(user) = session.user else {
+        let next = format!("/journal-next/{raw}/journal/");
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("next", &next)
+            .finish();
+        return (
+            [(header::CACHE_CONTROL, "private, no-store")],
+            axum::response::Redirect::to(&format!("/signin?{query}")),
+        )
+            .into_response();
+    };
+    let Ok(org) = raw.parse() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if let Err(status) = access(&state, org, user.id, Permissions::READ).await {
+        return status.into_response();
+    }
+    (
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Html(include_str!("bootstrap.html")),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct Create {
+    name: String,
+}
+async fn create(
+    session: AuthSession,
+    State(state): State<AppState>,
+    Path(raw): Path<String>,
+    Json(form): Json<Create>,
+) -> Result<StatusCode, StatusCode> {
+    let user = session.user.ok_or(StatusCode::UNAUTHORIZED)?;
+    let org = raw.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+    access(&state, org, user.id, Permissions::CREATE).await?;
+    let name = Name::try_new(form.name.trim().to_owned()).map_err(|_| StatusCode::BAD_REQUEST)?;
+    state
+        .journal_service
+        .create_journal(
+            org,
+            JournalId::new(),
+            user.id,
+            name,
+            Authority::Direct(Actor::User(user.id)),
+            DefaultTimeProvider.get_time(),
+        )
+        .await
+        .map_err(|error| {
+            crate::tracing::warn!(%error, "journal creation failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    Ok(StatusCode::CREATED)
+}
+
+// Membership history detects removal/rejoin even when both happen between polls.
+async fn revision(
+    state: &AppState,
+    org: OrganizationId,
+    user: crate::authn::UserId,
+) -> Result<i64, BoxError> {
+    let history = state
+        .organization_service
+        .membership_history(user, 0)
+        .await?;
+    Ok(access_revision(&history, org))
+}
+
+fn access_revision(history: &[(i64, OrganizationEvent)], org: OrganizationId) -> i64 {
+    history
+        .iter()
+        .filter_map(|(id, event)| {
+            let event_org = match event {
+                OrganizationEvent::Created {
+                    organization_id, ..
+                }
+                | OrganizationEvent::Deleted {
+                    organization_id, ..
+                }
+                | OrganizationEvent::MemberAdded {
+                    organization_id, ..
+                }
+                | OrganizationEvent::LegacyMemberAdded {
+                    organization_id, ..
+                }
+                | OrganizationEvent::MemberRemoved {
+                    organization_id, ..
+                }
+                | OrganizationEvent::MemberRoleChanged {
+                    organization_id, ..
+                }
+                | OrganizationEvent::RoleAssigned {
+                    organization_id, ..
+                }
+                | OrganizationEvent::RoleUnassigned {
+                    organization_id, ..
+                } => organization_id,
+                _ => return None,
+            };
+            (*event_org == org).then_some(*id)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+async fn events(
+    session: AuthSession,
+    State(state): State<AppState>,
+    Path(raw): Path<String>,
+    Extension(shutdown): Extension<CancellationToken>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let user = session.user.ok_or(StatusCode::UNAUTHORIZED)?;
+    let org: OrganizationId = raw.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+    access(&state, org, user.id, Permissions::READ).await?;
+    let guard = state
+        .authn_service
+        .stream_guard(&session.session)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let stream = async_stream::try_stream! {
+        let pool = prost_reflect::DescriptorPool::decode(include_bytes!(concat!(env!("OUT_DIR"), "/monkesto-descriptors.bin")).as_slice())?;
+        let descriptor = pool.get_message_by_name("monkesto.journal.JournalEvent").expect("journal descriptor");
+        let initial_revision = revision(&state, org, user.id).await?;
+        let mut cursor = 0i64;
+        let mut replaying = true;
+        loop {
+            match access(&state, org, user.id, Permissions::READ).await {
+                Ok(()) => {},
+                Err(StatusCode::FORBIDDEN) => { yield Event::default().event("access-ended").data("{}"); break; },
+                Err(_) => Err(std::io::Error::other("Could not check journal access"))?,
+            }
+            if revision(&state, org, user.id).await? != initial_revision {
+                yield Event::default().event("reset").data("{}"); break;
+            }
+            let rows = sqlx::query!(r#"SELECT event_id, payload as "payload: JournalDomainEvent" FROM journal_events WHERE organization_id = $1 AND stream_type = 1 AND event_id > $2 ORDER BY event_id LIMIT 64"#, org.to_string(), cursor)
+                .fetch_all(state.journal_service.pool()).await?;
+            let count = rows.len();
+            for row in rows {
+                // Recheck immediately before each domain event is delivered.
+                if access(&state, org, user.id, Permissions::READ).await.is_err() {
+                    yield Event::default().event("access-ended").data("{}"); return;
+                }
+                if revision(&state, org, user.id).await? != initial_revision {
+                    yield Event::default().event("reset").data("{}"); return;
+                }
+                cursor = row.event_id;
+                let event = row.payload;
+                use crate::monkesto::journal::{JournalEvent, JournalCreated, JournalDeleted, journal_event::Change};
+                let (id, kind, change) = match event {
+                    JournalDomainEvent::JournalCreated { journal_id, name, .. } => (journal_id, "JournalCreated", Change::Created(JournalCreated { name: name.to_string() })),
+                    JournalDomainEvent::JournalDeleted { journal_id, .. } => (journal_id, "JournalDeleted", Change::Deleted(JournalDeleted {})),
+                    _ => continue,
+                };
+                let message = JournalEvent { organization_id: org.to_string(), journal_id: id.to_string(), change: Some(change) };
+                let mut payload = prost_reflect::DynamicMessage::new(descriptor.clone());
+                payload.transcode_from(&message)?;
+                yield Event::default().event(kind).json_data(payload)?;
+            }
+            if count == 64 { continue; }
+            if replaying {
+                replaying = false;
+                let can_create = access(&state, org, user.id, Permissions::CREATE).await.is_ok();
+                yield Event::default().event("capabilities").json_data(serde_json::json!({"canCreate": can_create}))?;
+                yield Event::default().event("replayed").data("{}");
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    let stream: std::pin::Pin<
+        Box<dyn futures_util::Stream<Item = Result<Event, BoxError>> + Send>,
+    > = Box::pin(stream);
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Sse::new(
+            crate::authn::stream::guard_stream(stream, guard)
+                .take_until(shutdown.cancelled_owned()),
+        )
+        .keep_alive(KeepAlive::new()),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn membership_interruption_changes_revision_even_after_rejoining() {
+        let org = OrganizationId::new();
+        let user = crate::authn::UserId::new();
+        let event = OrganizationEvent::MemberRemoved {
+            organization_id: org,
+            member_id: user,
+            authority: Authority::Direct(Actor::System),
+            timestamp: DefaultTimeProvider.get_time(),
+        };
+        assert_eq!(access_revision(&[], org), 0);
+        assert_eq!(access_revision(&[(4, event.clone())], org), 4);
+        let rejoined = OrganizationEvent::MemberAdded {
+            organization_id: org,
+            member_id: user,
+            authority: Authority::Direct(Actor::System),
+            timestamp: DefaultTimeProvider.get_time(),
+        };
+        assert_eq!(
+            access_revision(&[(4, event.clone()), (5, rejoined)], org),
+            5
+        );
+        assert_eq!(access_revision(&[(4, event)], OrganizationId::new()), 0);
+    }
+}

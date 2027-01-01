@@ -256,10 +256,11 @@ pub struct OrganizationEventStore {
 impl OrganizationEventStore {
     pub async fn try_new(pool: PgPool) -> Result<Self, disintegrate_postgres::Error> {
         let event_store = PgEventStore::try_new(
-            pool,
+            pool.clone(),
             Prost::<OrganizationEvent, StoredOrganizationEvent>::default(),
         )
         .await?;
+        crate::event_store::stabilize_epoch(&pool).await?;
         Ok(Self { event_store })
     }
 }

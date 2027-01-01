@@ -38,6 +38,7 @@ impl AuthzEventStore {
         )
         .await
         .map_err(|error| AuthzConnectError::Disintegrate(error.to_string()))?;
+        crate::event_store::stabilize_epoch(&pool).await?;
         let snapshotter = PgSnapshotter::try_new(pool.clone(), 10)
             .await
             .map_err(|error| AuthzConnectError::Disintegrate(error.to_string()))?;

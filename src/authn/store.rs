@@ -13,8 +13,12 @@ pub struct AuthnEventStore {
 
 impl AuthnEventStore {
     pub async fn try_new(pool: PgPool) -> Result<Self, disintegrate_postgres::Error> {
-        let event_store =
-            PgEventStore::try_new(pool, Prost::<AuthnEvent, ProtoAuthnEvent>::default()).await?;
+        let event_store = PgEventStore::try_new(
+            pool.clone(),
+            Prost::<AuthnEvent, ProtoAuthnEvent>::default(),
+        )
+        .await?;
+        crate::event_store::stabilize_epoch(&pool).await?;
         Ok(Self { event_store })
     }
 }

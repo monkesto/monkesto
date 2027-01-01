@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER FUNCTION event_store_current_epoch() STABLE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f57695d9600fd39fa0bb7138f55e67e271703a979564d0366e93398e7fb3cef8"
+}

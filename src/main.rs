@@ -10,6 +10,7 @@ mod dollars;
 mod email;
 mod entitlement;
 mod event_id;
+mod event_store;
 pub mod expense;
 pub mod file;
 mod id;
@@ -29,6 +30,10 @@ mod monkesto {
     #[allow(clippy::module_inception)]
     pub mod authority {
         include!(concat!(env!("OUT_DIR"), "/monkesto.authority.rs"));
+    }
+
+    pub mod journal {
+        include!(concat!(env!("OUT_DIR"), "/monkesto.journal.rs"));
     }
 
     pub mod expense {
@@ -355,6 +360,7 @@ async fn run() {
         .route("/", get(Redirect::to("/expense/")))
         .merge(webauthn_routes)
         .merge(journal_routes)
+        .merge(journal::view::router(shutdown_token.clone(), &site_root))
         .merge(expense::router(shutdown_token.clone(), &site_root))
         .merge(organization::router(shutdown_token.clone(), &site_root))
         .fallback(notfoundpage::not_found_page)

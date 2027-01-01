@@ -1,0 +1,12 @@
+syntax = "proto3";
+package monkesto.journal;
+message JournalEvent {
+  string organization_id = 1;
+  string journal_id = 2;
+  oneof change {
+    JournalCreated created = 3;
+    JournalDeleted deleted = 4;
+  }
+}
+message JournalCreated { string name = 1; }
+message JournalDeleted {}

@@ -14,7 +14,7 @@ DEFAULT_ENV_FILE = ".env.development"
 SQLX_OFFLINE = { value = "true", condition = { env_not_set = ["SQLX_OFFLINE"] } }
 
 [tasks.dev]
-dependencies = ["expense", "organizations"]
+dependencies = ["expense", "organizations", "journal"]
 run_task = { name = ["watch-css", "watch-server"], parallel = true }
 
 [tasks.css]
@@ -22,7 +22,7 @@ command = "tailwindcss"
 args = ["-i", "./style/input.css", "-o", "./target/site/pkg/monkesto.css", "--minify"]
 
 [tasks.build]
-dependencies = ["css", "expense", "organizations"]
+dependencies = ["css", "expense", "organizations", "journal"]
 command = "cargo"
 args = ["build", "--release"]
 
@@ -39,3 +39,8 @@ args = ["run", "build:expense"]
 dependencies = ["npm-dependencies"]
 command = "npm"
 args = ["run", "build:organizations"]
+
+[tasks.journal]
+dependencies = ["npm-dependencies"]
+command = "npm"
+args = ["run", "build:journal"]
