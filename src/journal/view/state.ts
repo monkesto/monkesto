@@ -1,4 +1,4 @@
-import type { JournalEvent } from "../../../target/proto/monkesto/journal/journal_pb";
+import type { JournalEvent, TransactionEntry } from "../../../target/proto/monkesto/journal/journal_pb";
 
 export function applyJournalEvent(journals: Map<string, string>, event: JournalEvent): void {
   if (event.change.case === "created") journals.set(event.journalId, event.change.value.name);
@@ -25,4 +25,16 @@ export function applyActivityEvent(activities: Map<string, Activity>, event: Jou
 
 export function applyFundEvent(funds: Map<string, string>, event: JournalEvent): void {
   if (event.change.case === "fundCreated") funds.set(event.fundId, event.change.value.name);
+}
+
+export type Transaction = { id: string; date: string; period: number; memo: string; entries: TransactionEntry[] };
+export function applyTransactionEvent(transactions: Map<string, Transaction>, event: JournalEvent): void {
+  switch (event.change.case) {
+    case "transactionCreated": transactions.set(event.transactionId, { id: event.transactionId, ...event.change.value, entries: [...event.change.value.entries] }); break;
+    case "transactionEntriesModified": {
+      const transaction = transactions.get(event.transactionId);
+      if (!transaction) throw new Error("Incomplete transaction history");
+      transactions.set(event.transactionId, { ...transaction, entries: [...event.change.value.entries] }); break;
+    }
+  }
 }

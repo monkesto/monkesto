@@ -155,6 +155,43 @@ impl JournalService {
         Ok(event_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_transaction_on_date(
+        &self,
+        org_id: OrganizationId,
+        transaction_id: TransactionId,
+        entries: TransactionEntries,
+        period: FinancialPeriod,
+        date: crate::journal::Date,
+        memo: Option<Memo>,
+        authority: Authority,
+        timestamp: Timestamp,
+    ) -> JournalResult<EventId> {
+        let mut tx = self.pool.begin().await?;
+
+        self.validate_permissions(org_id, authority, Permissions::CREATE)
+            .await?;
+        let event_id = append_creation_event_in_tx(
+            &mut tx,
+            JournalDomainEvent::TransactionCreated {
+                organization_id: org_id,
+                transaction_id,
+                period,
+                memo,
+                entries,
+            },
+            authority,
+            timestamp,
+            Some(Timestamp(
+                date.and_hms_opt(0, 0, 0).expect("midnight").and_utc(),
+            )),
+        )
+        .await?;
+
+        tx.commit().await?;
+        Ok(event_id)
+    }
+
     pub async fn list_journal_transactions(
         &self,
         org_id: OrganizationId,

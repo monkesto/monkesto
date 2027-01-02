@@ -287,3 +287,14 @@ writers or readers alongside this build. Subsequent restarts do not reset data.
 
 Run the PostgreSQL projection regression with a development `DATABASE_URL`:
 `cargo test projects_and_replaces_entries_across_journals -- --ignored`.
+
+Manual transactions are listed and created at
+`/journal-next/{organization_id}/transaction/`. Each entry chooses its journal
+and an account or activity/fund pair. Amounts are positive whole cents; the form
+shows totals for each journal and the server validates balancing and references.
+The selected date is stored as the event's effective timestamp; its audit
+timestamp remains the time of creation. Period is a separately selectable month.
+Creation and entry-replacement events replay on the shared organization feed.
+Editing transactions is not exposed in this frontend yet.
+
+Run `npm run test:journal` for replay and exact-amount/balance tests.
